@@ -4,7 +4,7 @@
   "description": "Encryption Scanner: finds and rates encryption (SSL/TLS, SSH, RDP, IKE, SMB, SQL Server, VNC, VPNs, ...) across networks, with a web dashboard. Pure-JS protocol handshakes.",
   "main": "src/server.js",
   "private": true,
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": { "node": ">=18" },
   "scripts": {
     "start": "node src/server.js",

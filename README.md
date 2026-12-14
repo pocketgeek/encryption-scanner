@@ -125,3 +125,10 @@ and Tibetan are not reordered.
   limiting is a concern. Turning off "enumerate every cipher suite" switches to a quick
   check of protocol support only.
 * Only scan networks you are authorised to test.
+
+## License
+
+MIT. Copyright (c) 2026 Curtis Edge. See [LICENSE](LICENSE).
+
+The bundled DejaVu fonts in `fonts/` are under their own license
+([fonts/DejaVu-LICENSE.txt](fonts/DejaVu-LICENSE.txt)).
