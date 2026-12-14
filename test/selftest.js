@@ -322,6 +322,25 @@ t('resolv.conf search domains (fallback without systemd-resolved)', () => {
   assert.deepEqual(resolvConfSearch('nameserver 1.1.1.1\n'), []);
 });
 
+t('virtualization ports: Proxmox, VMware ESXi / vCenter / Horizon', async () => {
+  const { negotiate, serviceFromBanner, DEFAULT_SERVICES, STARTTLS } = require('../src/tls/starttls');
+  const plain = require('../src/plaintext');
+  const fakeIO = (banner) => ({ readUntil: async () => Buffer.from(banner), write: () => { throw new Error('authd preamble must not write'); } });
+  const ok = '220 VMware Authentication Daemon Version 1.10: SSL Required, ServerDaemonProtocol:SOAP, MKSDisplayProtocol:VNC , VMXARGS supported, NFCSSL supported/t\r\n';
+  await negotiate('vmware-authd', fakeIO(ok), 'esx.example');
+  await assert.rejects(negotiate('vmware-authd', fakeIO('220 VMware Authentication Daemon Version 1.00\r\n'), 'esx'), /does not require SSL/);
+  await assert.rejects(negotiate('vmware-authd', fakeIO('220 ProFTPD ready\r\n'), 'esx'), /authd banner refused/);
+  assert.equal(serviceFromBanner(Buffer.from(ok)), 'vmware-authd');
+  assert(STARTTLS.has('vmware-authd'));
+  assert.equal(DEFAULT_SERVICES[8006], 'https'); assert.equal(DEFAULT_SERVICES[8007], 'https');
+  assert.equal(DEFAULT_SERVICES[902], 'vmware-authd'); assert.equal(DEFAULT_SERVICES[5480], 'https'); assert.equal(DEFAULT_SERVICES[5989], 'wbem-https');
+  assert.equal(plain.identify(427, undefined, null), 'slp'); assert.equal(plain.identify(5988, undefined, null), 'wbem');
+  assert.equal(plain.identify(902, 'vmware-authd', Buffer.from('220 VMware Authentication Daemon Version 1.00\r\n')), 'vmware-authd');
+  assert.match(plain.plaintextFindings('slp')[0].detail, /ESXiArgs/);
+  const ports = require('../src/store').DEFAULT_CONFIG.ports.split(/,\s*/);
+  for (const p of ['8006', '8007', '902', '5480', '5989', '427']) assert(ports.includes(p), `default ports lack ${p}`);
+});
+
 // ---- protocol module test files ----
 const { execFileSync } = require('child_process');
 for (const f of fs.readdirSync(__dirname).filter((x) => x.endsWith('.test.js')).sort()) {

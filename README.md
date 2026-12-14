@@ -67,6 +67,22 @@ The image is built from `node:22-alpine` and adds no other packages. It runs as 
 unprivileged `node` user and stores config and scan history in the `/data` volume. It works
 the same with Podman (`podman build`, `podman run`).
 
+Prebuilt images for linux/amd64 and linux/arm64 are published to the GitHub Container
+Registry by the `Docker image` workflow (`.github/workflows/docker.yml`). Every push to
+`main` updates `:latest`, and version tags such as `v1.2.3` publish `:1.2.3`, `:1.2` and
+`:1`. Each tag also comes in a `-fonts` variant that includes the extra PDF fonts. The
+workflow runs the self-tests inside the image before publishing it.
+
+```bash
+docker pull ghcr.io/pocketgeek/encryption-scanner:latest          # or :latest-fonts
+docker run -d --name encryption-scanner -p 127.0.0.1:8088:8088 -v scanner-data:/data ghcr.io/pocketgeek/encryption-scanner:latest
+```
+
+In `docker-compose.yml`, set `image:` to `ghcr.io/pocketgeek/encryption-scanner:latest` and
+remove the `build:` block to use the prebuilt image instead of building locally.
+
+To build it yourself:
+
 ```bash
 docker compose up -d --build        # dashboard at http://127.0.0.1:8088/
 docker compose logs -f
@@ -133,6 +149,7 @@ Things that work differently in a container:
 | SSH | Banner and software version, SSH-1 support, and every key-exchange, host-key, cipher, MAC and compression algorithm, rated, in server order. Host keys with type, size and SHA256 fingerprint (one real key exchange per key type). Terrapin (CVE-2023-48795) and small group-exchange moduli. |
 | RDP | Security negotiation: Standard RDP Security (RC4), TLS, CredSSP/NLA, early user auth and RDSTLS, and whether NLA is enforced. For legacy Standard RDP Security, the accepted encryption methods (40/56/128-bit RC4, FIPS), the encryption level, and the server key (catches the well-known 512-bit proprietary key). The full TLS analysis also runs over the RDP TLS upgrade. RDP is detected on non-standard ports too. |
 | IPsec IKE (UDP) | IKEv2 IKE_SA_INIT enumeration of encryption, PRF, integrity and DH groups (follows COOKIE and INVALID_KE_PAYLOAD). IKEv1 Main Mode transform sets (encryption/hash/auth/group). IKEv1 Aggressive Mode with PSK (offline PSK cracking). Vendor IDs. UDP 500 by default; add 4500 for NAT-T. |
+| Virtualization | Proxmox VE (8006) and Proxmox Backup Server (8007) web UIs and APIs. VMware ESXi: the authentication daemon on 902 (plaintext banner, then TLS when it says "SSL Required"; flagged high if it doesn't), CIM over HTTPS (5989), and two unencrypted ports, CIM over plain HTTP (5988) and SLP (427, flagged as the ESXiArgs ransomware entry point). vCenter: appliance management (5480), legacy SSO (7444) and syslog over TLS (1514). VMware Horizon: Blast Extreme (22443 TCP, and UDP via DTLS) and PCoIP (4172). All are in the default port list. |
 | DNS | Hostnames are re-resolved at the start of every scan, by a new resolver instance per lookup, sent directly to the upstream DNS servers so local caches (systemd-resolved, nscd) are bypassed. All A/AAAA records are scanned, every connection goes to the resolved IP, and SNI still uses the name. With systemd-resolved, each network's own DNS servers and domains are used automatically (split DNS): names under a VPN's domain go to the VPN's DNS server, short names get the networks' search domains, and reverse lookups ask every network's servers. DNS servers set in the config replace all of this. They are normally tried as one list, so the first server's "not found" is final. With **Ask all DNS servers** ticked (the default), every listed server is asked in parallel: forward lookups use the first server in list order that has an answer, and reverse lookups combine the names from every server that has one. That's useful when a public resolver and a LAN DNS server are listed together. `/etc/hosts` entries are honoured. Every address with results also gets a reverse (PTR) lookup, so endpoints show both the name and the IP: the IP under a host name, the PTR name under an IP (and under a host name whose PTR differs). Reverse names are in the details panel, CSV (`reverse_dns`), PDF and Probe tab; turn them off with the Reverse DNS option. |
 | SMB | SMB1 support, every SMB2/3 dialect, signing enabled vs required (NTLM relay), SMB 3.1.1 encryption ciphers (AES-128/256 CCM/GCM), signing algorithms, compression, and the anonymous NTLM challenge (domain and host names, OS version). Port 139 via NetBIOS. |
 | SQL Server | PRELOGIN encryption mode (off / optional / required / not supported), version and product, TDS 8.0 strict. The full TLS analysis runs inside the TDS packets. |

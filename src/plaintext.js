@@ -23,11 +23,15 @@ const PLAINTEXT = {
   redis: ['high', 'Redis without TLS', 'Commands, data and AUTH passwords in plaintext.'],
   mongodb: ['high', 'MongoDB without TLS', 'Queries, data and SCRAM exchanges in plaintext.'],
   'syslog-tls': ['medium', 'Syslog-TLS port without TLS', 'Log records (often sensitive) in plaintext.'],
+  'vmware-authd': ['high', 'VMware authd without SSL', 'The ESXi authentication daemon (console, NFC file copies) accepts logins in plaintext. Require SSL.'],
+  slp: ['high', 'SLP (Service Location Protocol) exposed', 'Unauthenticated plaintext service discovery. On VMware ESXi it was the entry point for the ESXiArgs ransomware (CVE-2021-21974, CVE-2020-3992); disable slpd unless it is needed.'],
+  wbem: ['medium', 'CIM/WBEM over plain HTTP', 'Hardware management (CIM-XML) requests and credentials in plaintext. Use 5989 (HTTPS) and disable 5988.'],
   http: null, // handled by checkHTTP
 };
 
 const PORT_SERVICE = { 23: 'telnet', 513: 'rlogin', 514: 'rsh', 512: 'rexec', 6379: 'redis',
-  80: 'http', 8080: 'http', 8000: 'http', 8008: 'http', 8888: 'http', 81: 'http', 9200: 'http', 27017: 'mongodb' };
+  80: 'http', 8080: 'http', 8000: 'http', 8008: 'http', 8888: 'http', 81: 'http', 9200: 'http', 27017: 'mongodb',
+  427: 'slp', 5988: 'wbem' };
 
 /** Identify a plaintext service from its port, hint and first bytes. */
 function identify(port, known, bannerBuf) {
@@ -35,6 +39,7 @@ function identify(port, known, bannerBuf) {
   if (bannerBuf && bannerBuf[0] === 0xff && bannerBuf.length >= 3 && bannerBuf[1] >= 0xfb) return 'telnet'; // IAC WILL/WONT/DO/DONT
   if (/^HTTP\/1\.[01] \d{3}/.test(b)) return 'http';
   if (/^-NOAUTH|^-ERR .*(unknown command|wrong number)|^\+PONG/i.test(b)) return 'redis';
+  if (/^220 VMware Authentication Daemon/i.test(b)) return 'vmware-authd';
   if (known && (known in PLAINTEXT)) return known;
   if (PORT_SERVICE[port]) return PORT_SERVICE[port];
   if (/login:\s*$|username:\s*$/i.test(b)) return 'telnet';

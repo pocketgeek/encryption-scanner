@@ -12,10 +12,15 @@ const DEFAULT_SERVICES = {
   4190: 'sieve', 22: 'ssh', 2222: 'ssh', 830: 'ssh',
   9093: 'kafka-tls', 2379: 'etcd', 2380: 'etcd-peer', 10250: 'kubelet', 9200: 'elasticsearch', 6514: 'syslog-tls',
   4460: 'nts-ke', 27017: 'mongodb',
+  // Virtualization management
+  8006: 'https', 8007: 'https',                       // Proxmox VE web UI/API, Proxmox Backup Server
+  902: 'vmware-authd', 5989: 'wbem-https',            // ESXi authentication daemon (console/NFC), CIM over HTTPS
+  5480: 'https', 7444: 'https', 1514: 'syslog-tls',   // vCenter appliance management (VAMI), legacy SSO, syslog
+  22443: 'https', 4172: 'pcoip',                      // VMware Horizon Blast Extreme, PCoIP
 };
 
 // Which services need a STARTTLS preamble (others are direct TLS).
-const STARTTLS = new Set(['smtp', 'pop3', 'imap', 'ftp', 'ldap', 'postgres', 'mysql', 'rdp', 'xmpp', 'nntp', 'sieve']);
+const STARTTLS = new Set(['smtp', 'pop3', 'imap', 'ftp', 'ldap', 'postgres', 'mysql', 'rdp', 'xmpp', 'nntp', 'sieve', 'vmware-authd']);
 
 /**
  * Runs the preamble on a connected socket. `io` provides readUntil(predicate, timeout)
@@ -111,6 +116,14 @@ async function negotiate(service, io, host) {
       io.write(Buffer.concat([hdr, pkt]));
       return;
     }
+    case 'vmware-authd': {
+      // "220 VMware Authentication Daemon Version 1.10: SSL Required, ServerDaemonProtocol:SOAP, ..."
+      // then the client starts TLS straight away; without "SSL Required" the daemon talks in plaintext
+      const b = await io.readUntil((x) => /\r?\n/.test(text(x)));
+      expect(b, /^220 VMware Authentication Daemon/i, 'VMware authd banner');
+      if (!/SSL Required/i.test(text(b))) throw new Error('VMware authd does not require SSL');
+      return;
+    }
     case 'rdp': {
       // X.224 Connection Request with RDP_NEG_REQ requesting TLS | CredSSP
       io.write(Buffer.from('030000130ee000000000000100080003000000', 'hex'));
@@ -136,6 +149,7 @@ async function negotiate(service, io, host) {
 function serviceFromBanner(banner) {
   const t = banner.toString('latin1');
   if (/^220[ -].*(SMTP|ESMTP|mail|Postfix|Exim|Sendmail)/i.test(t)) return 'smtp';
+  if (/^220 VMware Authentication Daemon/i.test(t)) return 'vmware-authd';
   if (/^220[ -].*FTP/i.test(t) || /^220[ -]/.test(t) && /ftp/i.test(t)) return 'ftp';
   if (/^\* OK/i.test(t)) return 'imap';
   if (/^\+OK/.test(t)) return 'pop3';

@@ -1,0 +1,114 @@
+# Build the Docker image, run the self-tests inside it, and publish it to the
+# GitHub Container Registry (ghcr.io/<owner>/<repo>) for linux/amd64 and linux/arm64.
+#   push to main      -> :latest, :sha-<short>   (and -fonts variants)
+#   tag v1.2.3        -> :1.2.3, :1.2, :1        (and -fonts variants)
+#   pull request      -> build and test only, nothing published
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  image:
+    name: Image (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            extra_fonts: 'false'
+            suffix: ''
+          - variant: fonts           # adds TrueType fonts for Indic, Thai and CJK text in PDFs
+            extra_fonts: 'true'
+            suffix: '-fonts'
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      # Test the image before publishing anything.
+      - name: Build test image (amd64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: EXTRA_FONTS=${{ matrix.extra_fonts }}
+          load: true
+          tags: encryption-scanner:test
+          cache-from: type=gha,scope=${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
+
+      - name: Self-tests inside the image
+        run: docker run --rm encryption-scanner:test npm test
+
+      - name: Smoke test (dashboard answers)
+        run: |
+          docker run -d --name smoke -p 127.0.0.1:8088:8088 encryption-scanner:test
+          for i in $(seq 1 20); do
+            curl -fsS -o /dev/null http://127.0.0.1:8088/ && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8088/api/config > /dev/null
+          docker logs smoke
+          docker rm -f smoke
+
+      - name: Image name
+        id: name
+        run: echo "image=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Tags and labels
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.name.outputs.image }}
+          flavor: |
+            latest=false
+            suffix=${{ matrix.suffix }},onlatest=true
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=sha
+            type=ref,event=pr
+          labels: |
+            org.opencontainers.image.title=Encryption Scanner
+            org.opencontainers.image.description=Scans networks for encrypted services with pure-JS handshakes and a web dashboard
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish (amd64 + arm64)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: EXTRA_FONTS=${{ matrix.extra_fonts }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}

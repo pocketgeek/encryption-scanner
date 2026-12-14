@@ -274,7 +274,7 @@ class EndpointAnalyzer {
     let svc = plain.identify(this.t.port, known, this.bannerRaw);
     // Server-speaks-first protocols: only claim "no STARTTLS" when the server actually greeted us
     // (a silent/timeout preamble is a connectivity problem, not proof of missing TLS).
-    if (['smtp', 'ftp', 'imap', 'pop3', 'nntp', 'sieve', 'mysql'].includes(svc) && !(this.bannerRaw && this.bannerRaw.length)) svc = null;
+    if (['smtp', 'ftp', 'imap', 'pop3', 'nntp', 'sieve', 'mysql', 'vmware-authd'].includes(svc) && !(this.bannerRaw && this.bannerRaw.length)) svc = null;
     if (!svc || this.cfg.checkPlaintext === false) { res.note = 'Open port, no SSL/TLS detected'; return; }
     res.service = svc;
     res.plaintext = true;
