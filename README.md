@@ -57,7 +57,66 @@ npm run scan -- 10.0.0.5:623 --service ipmi                            # UDP ser
 npm test                   # offline self-tests
 ```
 
+To run it in a container, see [Docker](#docker).
+
 The config and scan history are stored as JSON in `data/`. Set `DATA_DIR` to store them somewhere else.
+
+## Docker
+
+The image is built from `node:22-alpine` and adds no other packages. It runs as the
+unprivileged `node` user and stores config and scan history in the `/data` volume. It works
+the same with Podman (`podman build`, `podman run`).
+
+```bash
+docker compose up -d --build        # dashboard at http://127.0.0.1:8088/
+docker compose logs -f
+docker compose down                 # scans and config stay in the scanner-data volume
+```
+
+`docker-compose.yml` uses **host networking** (Linux), so the scanner reaches the network
+exactly as the host does. The dashboard listens on `HOST` (127.0.0.1 by default). To open it
+to other machines, set `HOST: 0.0.0.0` and also set `DASH_USER` / `DASH_PASS`.
+
+Without compose, or with bridge networking (Docker Desktop on macOS and Windows):
+
+```bash
+docker build -t encryption-scanner .
+docker run -d --name encryption-scanner -p 127.0.0.1:8088:8088 \
+  -v scanner-data:/data --restart unless-stopped encryption-scanner
+docker run --rm encryption-scanner npm test            # self-tests inside the image
+docker exec encryption-scanner npm run scan -- example.com:443
+```
+
+Inside the container the app listens on 0.0.0.0, so it prints a warning about missing
+auth. Publishing the port on `127.0.0.1` as shown keeps the dashboard local to the host.
+
+**Where results are stored:** scans and config are saved in `/data` inside the container.
+The compose file keeps `/data` in the named volume `scanner-data`. Compose prefixes the
+volume name with the project name, so `docker volume ls` shows something like
+`encryption_scanner_scanner-data`, and `docker volume inspect` gives its location on disk:
+`/var/lib/docker/volumes/<name>/_data` for Docker, or
+`~/.local/share/containers/storage/volumes/<name>/_data` for rootless Podman. The volume
+survives `docker compose down` and image rebuilds; `docker compose down -v` deletes it.
+To keep the data in a plain folder instead, follow the comment in `docker-compose.yml` and
+mount `./data:/data:Z`. Rootless Podman also needs `userns_mode: keep-id` so the container
+can write to that folder. With Docker, make sure the folder is owned by UID 1000. Results
+are also available from the dashboard's CSV, JSON and PDF exports.
+
+Things that work differently in a container:
+
+* **Hostnames on your LAN or VPN.** The container has no `resolvectl`, so it can't use each
+  network's own DNS servers (split DNS). It uses the resolvers in its own
+  `/etc/resolv.conf` and their search domains instead. If reverse lookups of private
+  addresses come back empty, enter your LAN or VPN DNS servers under **Configuration → DNS
+  servers**. If you list them together with a public resolver, tick **Ask all DNS servers**
+  so every server is asked. mDNS and NetBIOS names work in both host and bridge networking.
+* **PDF fonts.** The image includes only the bundled DejaVu fonts, which cover Latin, Greek,
+  Cyrillic, Arabic and Hebrew. For hostnames or certificate names in Indic scripts, Thai,
+  Chinese, Japanese or Korean, build with the extra fonts (adds about 135 MB):
+  `docker build --build-arg EXTRA_FONTS=true -t encryption-scanner .` (or set
+  `EXTRA_FONTS: "true"` in `docker-compose.yml`).
+* Scanning needs no extra capabilities or root: every probe uses ordinary TCP and UDP
+  sockets.
 
 ## What it checks
 
@@ -74,7 +133,7 @@ The config and scan history are stored as JSON in `data/`. Set `DATA_DIR` to sto
 | SSH | Banner and software version, SSH-1 support, and every key-exchange, host-key, cipher, MAC and compression algorithm, rated, in server order. Host keys with type, size and SHA256 fingerprint (one real key exchange per key type). Terrapin (CVE-2023-48795) and small group-exchange moduli. |
 | RDP | Security negotiation: Standard RDP Security (RC4), TLS, CredSSP/NLA, early user auth and RDSTLS, and whether NLA is enforced. For legacy Standard RDP Security, the accepted encryption methods (40/56/128-bit RC4, FIPS), the encryption level, and the server key (catches the well-known 512-bit proprietary key). The full TLS analysis also runs over the RDP TLS upgrade. RDP is detected on non-standard ports too. |
 | IPsec IKE (UDP) | IKEv2 IKE_SA_INIT enumeration of encryption, PRF, integrity and DH groups (follows COOKIE and INVALID_KE_PAYLOAD). IKEv1 Main Mode transform sets (encryption/hash/auth/group). IKEv1 Aggressive Mode with PSK (offline PSK cracking). Vendor IDs. UDP 500 by default; add 4500 for NAT-T. |
-| DNS | Hostnames are re-resolved at the start of every scan, by a new resolver instance per lookup, sent directly to the upstream DNS servers so local caches (systemd-resolved, nscd) are bypassed. All A/AAAA records are scanned, every connection goes to the resolved IP, and SNI still uses the name. With systemd-resolved, each network's own DNS servers and domains are used automatically (split DNS): names under a VPN's domain go to the VPN's DNS server, short names get the networks' search domains, and reverse lookups ask every network's servers. DNS servers set in the config replace all of this. `/etc/hosts` entries are honoured. Every address with results also gets a reverse (PTR) lookup, so endpoints show both the name and the IP: the IP under a host name, the PTR name under an IP (and under a host name whose PTR differs). Reverse names are in the details panel, CSV (`reverse_dns`), PDF and Probe tab; turn them off with the Reverse DNS option. |
+| DNS | Hostnames are re-resolved at the start of every scan, by a new resolver instance per lookup, sent directly to the upstream DNS servers so local caches (systemd-resolved, nscd) are bypassed. All A/AAAA records are scanned, every connection goes to the resolved IP, and SNI still uses the name. With systemd-resolved, each network's own DNS servers and domains are used automatically (split DNS): names under a VPN's domain go to the VPN's DNS server, short names get the networks' search domains, and reverse lookups ask every network's servers. DNS servers set in the config replace all of this. They are normally tried as one list, so the first server's "not found" is final. With **Ask all DNS servers** ticked, every listed server is asked in parallel: forward lookups use the first server in list order that has an answer, and reverse lookups combine the names from every server that has one. That's useful when a public resolver and a LAN DNS server are listed together. `/etc/hosts` entries are honoured. Every address with results also gets a reverse (PTR) lookup, so endpoints show both the name and the IP: the IP under a host name, the PTR name under an IP (and under a host name whose PTR differs). Reverse names are in the details panel, CSV (`reverse_dns`), PDF and Probe tab; turn them off with the Reverse DNS option. |
 | SMB | SMB1 support, every SMB2/3 dialect, signing enabled vs required (NTLM relay), SMB 3.1.1 encryption ciphers (AES-128/256 CCM/GCM), signing algorithms, compression, and the anonymous NTLM challenge (domain and host names, OS version). Port 139 via NetBIOS. |
 | SQL Server | PRELOGIN encryption mode (off / optional / required / not supported), version and product, TDS 8.0 strict. The full TLS analysis runs inside the TDS packets. |
 | Kerberos | Which encryption types the KDC accepts for the initial login (DES, RC4, AES-SHA1, AES-SHA2), AS-REP roasting exposure, realm and clock skew. |

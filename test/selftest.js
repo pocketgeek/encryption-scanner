@@ -306,7 +306,20 @@ t('Split DNS: per-network servers chosen by domain, default route and reverse lo
     assert.deepEqual(await ifs('www.example.org'), ['eth0']);
     assert.deepEqual(await ifs('10.1.2.3', { ptr: true }), ['eth0', 'wg0', 'wg1']); // reverse: every network
     assert.deepEqual((await serverPlan('host.corp.example', { dnsServers: '9.9.9.9' })).map((g) => g.source), ['config']);
+    // configured servers: one group by default, one per server with "ask all DNS servers"
+    const two = { dnsServers: '192.0.2.1, 198.51.100.1' };
+    assert.deepEqual((await serverPlan('x.example', two)).map((g) => g.servers), [['192.0.2.1', '198.51.100.1']]);
+    assert.deepEqual((await serverPlan('x.example', { ...two, dnsQueryAll: true })).map((g) => g.servers), [['192.0.2.1'], ['198.51.100.1']]);
+    assert.deepEqual((await serverPlan('10.1.2.3', { ...two, dnsQueryAll: true }, { ptr: true })).length, 2);
   } finally { _setLinks(null); }
+});
+
+t('resolv.conf search domains (fallback without systemd-resolved)', () => {
+  const { resolvConfSearch } = require('../src/dns');
+  assert.deepEqual(resolvConfSearch('# x\nnameserver 10.0.0.1\nsearch Corp.Example. lab.example\noptions ndots:1\n'), ['corp.example', 'lab.example']);
+  assert.deepEqual(resolvConfSearch('domain home.arpa\nnameserver 1.1.1.1\n'), ['home.arpa']);
+  assert.deepEqual(resolvConfSearch('search a.example\nsearch b.example\n'), ['b.example']); // last line wins, as in glibc
+  assert.deepEqual(resolvConfSearch('nameserver 1.1.1.1\n'), []);
 });
 
 // ---- protocol module test files ----

@@ -1,0 +1,35 @@
+# docker compose up -d   ->  dashboard at http://127.0.0.1:8088/
+services:
+  scanner:
+    build:
+      context: .
+      args:
+        EXTRA_FONTS: "false"        # "true" adds Noto fonts for non-Latin text in PDF reports
+    image: encryption-scanner
+    restart: unless-stopped
+    # Host networking (Linux) lets the scanner see the LAN as the host does: mDNS / NetBIOS
+    # name lookups get their replies and UDP probes are not NATed. With host networking the
+    # HOST below is the address the dashboard listens on, so 127.0.0.1 keeps it local.
+    network_mode: host
+    environment:
+      HOST: 127.0.0.1
+      PORT: 8088
+      # DASH_USER: admin            # set both to require basic auth on the dashboard
+      # DASH_PASS: change-me
+    # Scans and config are saved in /data inside the container; this keeps them in the
+    # named volume "scanner-data" (find it with: docker volume inspect <project>_scanner-data).
+    volumes:
+      - scanner-data:/data
+    # To keep them in a folder next to this file instead, replace the line above with
+    #   - ./data:/data:Z
+    # Rootless Podman also needs the next line so the container can write to your folder
+    # (Docker: make sure the folder is owned by UID 1000 instead).
+    # userns_mode: keep-id
+
+    # Bridge networking instead (Docker Desktop on macOS/Windows, or to isolate it):
+    # remove network_mode and the HOST line above, then publish the port:
+    # ports:
+    #   - "127.0.0.1:8088:8088"
+
+volumes:
+  scanner-data:

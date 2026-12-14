@@ -77,7 +77,12 @@ async function dnsLinks() {
  */
 async function serverPlan(name, cfg = {}, { ptr = false } = {}) {
   const base = upstreamServers(cfg.dnsServers);
-  if (base.source === 'config') return [base];
+  if (base.source === 'config') {
+    // "all servers": each configured server is its own group, all asked in parallel, so one
+    // server's "not found" (e.g. a public resolver asked about a LAN name) doesn't hide another's answer
+    if (cfg.dnsQueryAll && base.servers.length > 1) return base.servers.map((s) => ({ servers: [s], source: 'config' }));
+    return [base];
+  }
   const links = await dnsLinks();
   if (!links.length) return [base];
   const n = String(name || '').toLowerCase().replace(/\.$/, '');
@@ -108,19 +113,47 @@ function hostsFile(name) {
  * Resolve a hostname to all of its A/AAAA records with no caching.
  * Returns { addresses: [ip...], source, ttl, error }.
  */
+/**
+ * Search domains for single-label names: each network's from systemd-resolved, or, where
+ * resolvectl is not available (containers, other distros), the search/domain lines of
+ * /etc/resolv.conf.
+ */
+async function searchDomains() {
+  const fromLinks = [...new Set((await dnsLinks()).flatMap((l) => l.search || []))];
+  if (fromLinks.length) return fromLinks;
+  return resolvConfSearch();
+}
+
+function resolvConfSearch(text) {
+  try {
+    if (text === undefined) text = fs.readFileSync('/etc/resolv.conf', 'utf8');
+    let out = [];
+    for (const line of text.split('\n')) {
+      const m = line.trim().match(/^(search|domain)\s+(.+)$/);
+      if (m) out = m[2].split(/\s+/).map((d) => d.replace(/\.$/, '').toLowerCase()).filter((d) => d && d !== '.');
+    }
+    return [...new Set(out)];
+  } catch { return []; }
+}
+
 async function resolveFresh(name, cfg = {}) {
   if (net.isIP(name)) return { addresses: [name], source: 'literal' };
   const fromHosts = hostsFile(name);
   if (fromHosts.length) return { addresses: [...new Set(fromHosts)], source: '/etc/hosts' };
   // single-label names: try the networks' search domains first, as the system resolver does
-  if (!name.replace(/\.$/, '').includes('.') && upstreamServers(cfg.dnsServers).source !== 'config') {
-    const search = [...new Set((await dnsLinks()).flatMap((l) => l.search || []))];
+  if (!name.replace(/\.$/, '').includes('.')) {
+    const search = await searchDomains();
     for (const d of search) {
       const r = await resolveFresh(`${name.replace(/\.$/, '')}.${d}`, cfg);
       if (r.addresses.length) return { ...r, fqdn: `${name}.${d}` };
     }
   }
   const plan = await serverPlan(name, cfg);
+  if (cfg.dnsQueryAll && plan.length > 1 && plan[0].source === 'config') {
+    // ask every server at once; the first in list order with an answer wins
+    const answers = await Promise.all(plan.map((g) => resolveWith(name, g.servers, g.source, cfg)));
+    return answers.find((a) => a.addresses.length) || answers.find((a) => a.error?.startsWith('bad DNS')) || answers[0];
+  }
   let last = null;
   for (const g of plan) {
     last = await resolveWith(name, g.servers, g.source, cfg);
@@ -168,6 +201,14 @@ async function reverseFresh(ip, cfg = {}) {
   const fromHosts = hostsFileNames(ip);
   const plan = await serverPlan(ip, cfg, { ptr: true });
   const answers = await Promise.all(plan.map((g) => reverseWith(ip, g.servers, g.source, cfg)));
+  if (cfg.dnsQueryAll && plan.length > 1 && plan[0].source === 'config') {
+    // "ask all DNS servers": every server was asked in parallel; combine their names in list order
+    const hits = answers.filter((a) => a.names.length);
+    if (hits.length) {
+      const names = [...new Set(hits.flatMap((a) => a.names.map((n) => n.toLowerCase())))];
+      return { names, source: hits.map((a) => a.source).join(' + ') };
+    }
+  }
   const hit = answers.find((a) => a.names.length);
   if (hit) return hit;
   if (fromHosts.length) return { names: [fromHosts[0]], source: '/etc/hosts' }; // canonical name only
@@ -203,4 +244,4 @@ async function hostNames(ip, cfg = {}) {
 /** Test hook: use these networks instead of asking systemd-resolved. */
 function _setLinks(links) { linksCache = links; linksAt = links ? Date.now() + 1e12 : 0; }
 
-module.exports = { resolveFresh, reverseFresh, hostNames, upstreamServers, dnsLinks, serverPlan, _setLinks };
+module.exports = { resolveFresh, reverseFresh, hostNames, upstreamServers, dnsLinks, serverPlan, resolvConfSearch, _setLinks };

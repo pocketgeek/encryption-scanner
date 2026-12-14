@@ -186,6 +186,7 @@
         <fieldset><legend>DNS (never cached)</legend>
           <label>DNS servers <span class="hint">comma list. Blank = automatic: each network's own DNS servers and domains (VPNs, split DNS) are used like the system does, queried directly so local caches (systemd-resolved, nscd) are bypassed. Servers set here are used for everything instead. Every scan resolves names fresh.</span><input name="dnsServers" type="text" placeholder="e.g. 10.0.0.53, 10.0.0.54"></label>
           <label class="inline"><input type="checkbox" name="scanAllAddresses"> Scan every address a hostname resolves to</label>
+          <label class="inline" title="With several DNS servers listed above, ask every one of them for each name and use the first in list order that has an answer. Without this, the first server's &quot;not found&quot; is final, so a LAN-only name listed after a public resolver can be missed."><input type="checkbox" name="dnsQueryAll"> Ask all DNS servers listed above, not just the first that answers</label>
           <label class="inline"><input type="checkbox" name="reverseDns"> Reverse DNS: show the host name (PTR record) of every address with results</label>
           <label class="inline"><input type="checkbox" name="ipv6"> Include IPv6 (AAAA) addresses</label>
         </fieldset>

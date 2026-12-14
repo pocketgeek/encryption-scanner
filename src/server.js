@@ -242,3 +242,13 @@ server.listen(PORT, HOST, () => {
     console.log('WARNING: dashboard is reachable from the network without auth. Set DASH_USER and DASH_PASS.');
   }
 });
+
+// Exit promptly on stop signals (docker stop sends SIGTERM; as PID 1, Node would otherwise
+// ignore it until the container is killed). A scan still running is saved as interrupted.
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.once(sig, () => {
+    try { for (const id of store.markInterrupted()) console.log(`Scan ${id} stopped by ${sig}; marked as interrupted.`); } catch {}
+    server.close();
+    process.exit(0);
+  });
+}

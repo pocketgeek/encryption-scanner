@@ -37,6 +37,7 @@ const DEFAULT_CONFIG = {
   dnsServers: '',               // blank = system upstream servers (local DNS cache bypassed)
   scanAllAddresses: true,       // scan every A/AAAA record of a hostname
   reverseDns: true,             // look up PTR names of scanned addresses
+  dnsQueryAll: false,           // configured DNS servers: ask every one, not just the first that answers
   ipv6: true,
   tls13Cert: 'auto',            // auto | always | never
   defaultSni: '',
@@ -65,7 +66,7 @@ function sanitize(input) {
     const n = Number(c[k]);
     c[k] = Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : DEFAULT_CONFIG[k];
   }
-  for (const k of ['enumerateCiphers', 'serverPreference', 'enumerateGroups', 'checkCompression', 'checkFallback', 'checkSSH', 'checkRDP', 'checkIKE', 'scanAllAddresses', 'reverseDns', 'ipv6',
+  for (const k of ['enumerateCiphers', 'serverPreference', 'enumerateGroups', 'checkCompression', 'checkFallback', 'checkSSH', 'checkRDP', 'checkIKE', 'scanAllAddresses', 'reverseDns', 'dnsQueryAll', 'ipv6',
     'checkPlaintext', 'checkHTTP', 'checkTrust', 'tlsThroughWrappers']) c[k] = !!c[k];
   c.modules = Object.fromEntries(Object.keys(DEFAULT_CONFIG.modules).map((m) => [m, (c.modules || {})[m] !== false]));
   c.protocols = Object.fromEntries(Object.keys(DEFAULT_CONFIG.protocols).map((p) => [p, !!(c.protocols || {})[p]]));
