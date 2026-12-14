@@ -37,7 +37,7 @@ const DEFAULT_CONFIG = {
   dnsServers: '',               // blank = system upstream servers (local DNS cache bypassed)
   scanAllAddresses: true,       // scan every A/AAAA record of a hostname
   reverseDns: true,             // look up PTR names of scanned addresses
-  dnsQueryAll: false,           // configured DNS servers: ask every one, not just the first that answers
+  dnsQueryAll: true,            // configured DNS servers: ask every one, not just the first that answers
   ipv6: true,
   tls13Cert: 'auto',            // auto | always | never
   defaultSni: '',

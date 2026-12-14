@@ -150,7 +150,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { id: s.id });
     }
     if (p === '/api/scan/stop' && req.method === 'POST') {
-      if (current && current.state.status === 'running') current.stop();
+      if (current && (current.state.status === 'running' || current.state.status === 'pending')) current.stop();
       return send(res, 200, { ok: true });
     }
     if (p === '/api/scan/current' && req.method === 'GET') {

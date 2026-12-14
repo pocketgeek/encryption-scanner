@@ -308,7 +308,7 @@ t('Split DNS: per-network servers chosen by domain, default route and reverse lo
     assert.deepEqual((await serverPlan('host.corp.example', { dnsServers: '9.9.9.9' })).map((g) => g.source), ['config']);
     // configured servers: one group by default, one per server with "ask all DNS servers"
     const two = { dnsServers: '192.0.2.1, 198.51.100.1' };
-    assert.deepEqual((await serverPlan('x.example', two)).map((g) => g.servers), [['192.0.2.1', '198.51.100.1']]);
+    assert.deepEqual((await serverPlan("x.example", { ...two, dnsQueryAll: false })).map((g) => g.servers), [['192.0.2.1', '198.51.100.1']]);
     assert.deepEqual((await serverPlan('x.example', { ...two, dnsQueryAll: true })).map((g) => g.servers), [['192.0.2.1'], ['198.51.100.1']]);
     assert.deepEqual((await serverPlan('10.1.2.3', { ...two, dnsQueryAll: true }, { ptr: true })).length, 2);
   } finally { _setLinks(null); }

@@ -76,6 +76,10 @@ class Scan extends EventEmitter {
     super();
     this.id = id; this.cfg = cfg;
     this.signal = { aborted: false };
+    // resolves on stop(): each phase races against it, so a stop takes effect at once instead
+    // of waiting for in-flight handshakes (they wind down on their own; late results are dropped)
+    this.stopped = new Promise((resolve) => { this._onStop = resolve; });
+    this.finished = false;
     this.state = { id, status: 'pending', phase: null, startedAt: null, finishedAt: null,
       discovery: { done: 0, total: 0, open: 0 }, analysis: { done: 0, total: 0 }, errors: [], dns: [] };
     this.results = [];
@@ -96,12 +100,20 @@ class Scan extends EventEmitter {
 
   log(msg, level = 'info') { this.emit('log', { ts: new Date().toISOString(), level, msg }); }
   progress() { this.emit('progress', this.state); }
-  stop() { this.signal.aborted = true; this.log('Stop requested', 'warn'); }
+  stop() {
+    if (this.signal.aborted || this.finished) return;
+    this.signal.aborted = true;
+    this.log('Stop requested: finishing now with the results gathered so far', 'warn');
+    this._onStop();
+  }
+
+  /** Run a pool, but return as soon as the scan is stopped. */
+  untilStopped(work) { return Promise.race([work, this.stopped]); }
 
   /** Resolve every hostname now, with no cache, into one entry per address. */
   async resolve(hosts) {
     const out = [];
-    await pool(hosts, 16, async (h) => {
+    await this.untilStopped(pool(hosts, 16, async (h) => {
       if (!h.isName) { out.push({ ...h, ip: h.host }); return; }
       const r = await resolveFresh(h.host, this.cfg);
       this.state.dns.push({ name: h.host, addresses: r.addresses, source: r.source, ttl: r.ttl, error: r.error });
@@ -109,7 +121,7 @@ class Scan extends EventEmitter {
       const addrs = this.cfg.scanAllAddresses ? r.addresses : [r.addresses[0]];
       this.log(`DNS: ${h.host} -> ${r.addresses.join(', ')} (${r.source}, uncached)`);
       for (const ip of addrs) out.push({ ...h, ip });
-    }, this.signal);
+    }, this.signal));
     return out;
   }
 
@@ -144,7 +156,7 @@ class Scan extends EventEmitter {
       this.progress();
       const open = [];
       let lastEmit = 0;
-      await pool(probes, cfg.portConcurrency, async (p) => {
+      await this.untilStopped(pool(probes, cfg.portConcurrency, async (p) => {
         let ok;
         if (p.transport === 'udp') {
           const svc = await udpDetect(p, cfg);
@@ -158,7 +170,8 @@ class Scan extends EventEmitter {
         this.state.discovery.done++;
         if (ok) { open.push(p); this.state.discovery.open++; this.log(`open ${p.host}${p.ip !== p.host ? ` (${p.ip})` : ''}:${p.port}/${p.transport}`); }
         if (Date.now() - lastEmit > 300) { lastEmit = Date.now(); this.progress(); }
-      }, this.signal);
+      }, this.signal));
+      if (this.signal.aborted) open.length = 0;
       this.progress();
 
       // ---- Phase 2: analysis (address-level parallelism, endpoints sequential per address) ----
@@ -171,7 +184,7 @@ class Scan extends EventEmitter {
       for (const o of open) { if (!byIp.has(o.ip)) byIp.set(o.ip, []); byIp.get(o.ip).push(o); }
       this.log(`Analysis: ${open.length} open endpoint(s) on ${byIp.size} address(es)`);
       this.progress();
-      await pool([...byIp.values()], cfg.hostConcurrency, async (eps) => {
+      await this.untilStopped(pool([...byIp.values()], cfg.hostConcurrency, async (eps) => {
         const nm = await this.reverseNames(eps[0].ip);
         const names = nm ? { ptr: nm.names, ptrSource: nm.source, ...(nm.mac ? { mac: nm.mac } : {}) } : {};
         const shared = new Map(); // ip|port|transport -> first result, reused when SNI cannot matter
@@ -180,6 +193,7 @@ class Scan extends EventEmitter {
           const key = `${ep.ip}|${ep.port}|${ep.transport}`;
           const prev = shared.get(key);
           if (prev && !prev.tls) {
+            if (this.signal.aborted) return;
             const copy = { ...JSON.parse(JSON.stringify(prev)), host: ep.host, sharedWith: prev.host, probes: 0, durationMs: 0, ...names };
             this.results.push(copy); this.state.analysis.done++; this.emit('result', copy);
             this.log(`${ep.host}:${ep.port}/${ep.transport} same address as ${prev.host}; reused its ${prev.service || 'result'} analysis`);
@@ -193,6 +207,7 @@ class Scan extends EventEmitter {
           const res = ep.transport !== 'udp' ? await new EndpointAnalyzer(target, cfg, ctx).run()
             : ep.service === 'ike' ? await analyzeIKEEndpoint(target, cfg, ctx)
               : await analyzeUDPModule(ep.service, target, cfg, ctx);
+          if (this.signal.aborted) return; // finished after stop: the scan is already saved
           if (res.service === 'wireguard' && res.proto?.details?.state === 'closed' ) { this.state.analysis.done++; this.progress(); continue; }
           res.ip = ep.ip;
           Object.assign(res, names);
@@ -205,7 +220,7 @@ class Scan extends EventEmitter {
             res.error ? 'warn' : 'info');
           this.progress();
         }
-      }, this.signal);
+      }, this.signal));
       this.state.status = this.signal.aborted ? 'stopped' : 'completed';
       // Changes since the previous completed scan (certificate / host key / grade / new weaknesses)
       if (!this.signal.aborted && this.previous) {
@@ -219,6 +234,7 @@ class Scan extends EventEmitter {
       this.state.errors.push(e.message);
       this.log(e.message, 'error');
     }
+    this.finished = true;
     this.state.phase = null;
     this.state.finishedAt = new Date().toISOString();
     this.progress();

@@ -442,13 +442,16 @@ $('#dClose').addEventListener('click', () => { $('#drawer').hidden = true; });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#drawer').hidden = true; });
 
 // ---------- scan control & live updates ----------
+let stopping = false; // Stop clicked, waiting for the scan to report stopped
 function setStatus(s) {
   state.scan = s;
   const pill = $('#statusPill');
   pill.textContent = s ? s.status : 'idle';
   pill.className = `pill ${s ? s.status : ''}`;
-  const running = s && s.status === 'running';
-  $('#btnStart').disabled = !!running; $('#btnStop').disabled = !running;
+  const running = s && (s.status === 'running' || s.status === 'pending');
+  $('#btnStart').disabled = !!running;
+  if (!running) { stopping = false; $('#btnStop').textContent = 'Stop'; }
+  $('#btnStop').disabled = !running || stopping;
   let pct = 0; let txt = '';
   if (s && s.phase === 'discovery') { pct = (s.discovery.done / Math.max(1, s.discovery.total)) * 30; txt = `Port discovery ${s.discovery.done}/${s.discovery.total} · ${s.discovery.open} open`; }
   else if (s && s.phase === 'analysis') { pct = 30 + (s.analysis.done / Math.max(1, s.analysis.total)) * 70; txt = `Analysis ${s.analysis.done}/${s.analysis.total}`; }
@@ -465,7 +468,11 @@ $('#btnStart').addEventListener('click', async () => {
     renderAll(); showTab('results');
   } catch (e) { alertMsg(e.message); }
 });
-$('#btnStop').addEventListener('click', () => api('/api/scan/stop', { method: 'POST' }));
+$('#btnStop').addEventListener('click', async () => {
+  stopping = true; $('#btnStop').disabled = true; $('#btnStop').textContent = 'Stopping…';
+  try { await api('/api/scan/stop', { method: 'POST' }); }
+  catch (e) { stopping = false; $('#btnStop').disabled = false; $('#btnStop').textContent = 'Stop'; alertMsg(e.message); }
+});
 function alertMsg(m) { $('#progressText').textContent = `Error: ${m}`; }
 
 function logLine(l) {
