@@ -53,32 +53,160 @@ function plaintextFindings(service) {
   return [{ severity: p[0], category: 'plaintext', title: p[1], detail: p[2] }];
 }
 
-/** Plain HTTP: does it redirect to HTTPS? */
-async function checkHTTP(target) {
-  const out = { status: null, location: null, redirectsToHttps: false, server: null };
+const MAX_BODY = 256 * 1024;
+
+/** One plain-HTTP GET on a new connection: { status, head, headers: {name: [values]}, body } or { error }. */
+async function httpGet(target, path) {
   let io;
   try {
     const sock = await connect(target.ip || target.host, target.port, target.connectTimeout || 5000, target.connectRetries ?? 0, target.stats);
     io = new IO(sock, target.readTimeout || 6000);
-    const hostHdr = target.hostIsName ? target.host : (target.ip || target.host).includes(':') ? `[${target.ip || target.host}]` : (target.ip || target.host);
-    io.write(`GET / HTTP/1.1\r\nHost: ${hostHdr}${target.port === 80 ? '' : `:${target.port}`}\r\nUser-Agent: encryption-scanner\r\nConnection: close\r\n\r\n`);
-    const r = await io.read((d) => d.includes('\r\n\r\n'), target.readTimeout || 6000);
-    const head = r.data.toString('latin1').split('\r\n\r\n')[0];
+    io.write(`GET ${path} HTTP/1.1\r\nHost: ${hostHeader(target)}\r\nUser-Agent: encryption-scanner\r\nAccept: text/html,*/*\r\nConnection: close\r\n\r\n`);
+    // Stop at the end of the body when its length is known, instead of waiting for the close
+    const complete = (d) => {
+      const t = d.toString('latin1'); const i = t.indexOf('\r\n\r\n');
+      if (i < 0) return d.length > MAX_BODY;
+      const head = t.slice(0, i); const bodyLen = d.length - i - 4;
+      if (/^HTTP\/\d\.\d (1\d\d|204|304)/.test(head)) return true;
+      const cl = head.match(/\r\ncontent-length:\s*(\d+)/i);
+      if (cl) return bodyLen >= Number(cl[1]) || bodyLen > MAX_BODY;
+      if (/\r\ntransfer-encoding:\s*chunked/i.test(head) && /\r\n0\r\n\r\n$/.test(t)) return true;
+      return /<\/html>/i.test(t.slice(i)) || bodyLen > MAX_BODY;
+    };
+    const r = await io.read(complete, target.readTimeout || 6000);
+    const t = r.data.toString('latin1'); const i = t.indexOf('\r\n\r\n');
+    const head = i < 0 ? t : t.slice(0, i);
     const m = head.match(/^HTTP\/\d\.\d (\d{3})/);
-    if (!m) return { ...out, error: 'not an HTTP response' };
-    out.status = Number(m[1]);
-    out.location = (head.match(/\r\nlocation:\s*([^\r\n]+)/i) || [])[1] || null;
-    out.server = (head.match(/\r\nserver:\s*([^\r\n]+)/i) || [])[1] || null;
-    out.redirectsToHttps = out.status >= 300 && out.status < 400 && /^https:\/\//i.test(out.location || '');
-    return out;
-  } catch (e) { return { ...out, error: e.message }; } finally { if (io) io.close(); }
+    if (!m) return { error: 'not an HTTP response' };
+    const headers = {};
+    for (const line of head.split('\r\n').slice(1)) {
+      const k = line.indexOf(':'); if (k < 1) continue;
+      const name = line.slice(0, k).trim().toLowerCase(); (headers[name] = headers[name] || []).push(line.slice(k + 1).trim());
+    }
+    const body = i < 0 ? '' : r.data.subarray(i + 4, i + 4 + MAX_BODY).toString('utf8');
+    return { status: Number(m[1]), headers, body };
+  } catch (e) { return { error: e.message }; } finally { if (io) io.close(); }
+}
+
+function hostHeader(target) {
+  const h = target.hostIsName ? target.host : (target.ip || target.host).includes(':') ? `[${target.ip || target.host}]` : (target.ip || target.host);
+  return `${h}${target.port === 80 ? '' : `:${target.port}`}`;
+}
+
+/** HTTP authentication schemes offered in WWW-Authenticate, e.g. ['Basic'], with the realm. */
+function authChallenge(headers) {
+  const all = (headers['www-authenticate'] || []).join(', ');
+  const schemes = [...new Set([...all.matchAll(/(?:^|,)\s*(Basic|Digest|NTLM|Negotiate|Bearer|Kerberos|Form)\b/gi)].map((m) => m[1][0].toUpperCase() + m[1].slice(1).toLowerCase()))];
+  const realm = (all.match(/realm\s*=\s*"([^"]*)"/i) || [])[1] || null;
+  return schemes.length ? { schemes: schemes.map((x) => (x === 'Ntlm' ? 'NTLM' : x)), realm } : null;
+}
+
+/** A login form in the HTML: a password field, and whether its form posts to HTTPS. */
+function loginForm(html, pageUrl) {
+  const pw = /<input\b[^>]*\btype\s*=\s*["']?password\b/i;
+  if (pw.test(html)) {
+    let postsToHttps = false;
+    for (const f of html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)) {
+      if (!pw.test(f[2])) continue;
+      const action = (f[1].match(/\baction\s*=\s*["']?([^"'\s>]+)/i) || [])[1];
+      try { postsToHttps = !!action && new URL(action, pageUrl).protocol === 'https:'; } catch { /* ignore */ }
+      break;
+    }
+    return { kind: 'form', postsToHttps };
+  }
+  // Script-rendered login pages (no password field in the HTML yet): go by the page title,
+  // or by the page's own scripts referring to a login (gotoLogin(), 'login.html', ...).
+  // Links in the page content (<a href="/login">) do not count.
+  const title = ((html.match(/<title[^>]*>([^<]{0,200})<\/title>/i) || [])[1] || '').trim();
+  const LOGIN = /(log\s?-?in|log\s?on|sign\s?-?in|authenticat|anmeld|connexion|iniciar sesi|accedi|inloggen)/i;
+  if (LOGIN.test(title)) return { kind: 'title', title };
+  const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].map((m) => `${(m[1].match(/\bsrc\s*=\s*["']?([^"'\s>]+)/i) || [])[1] || ''} ${m[2]}`).join('\n');
+  const hit = scripts.match(/\b\w*(?:login|logon|signin)\w*(?:\.(?:html?|cgi|php|asp|jsp)\b|\s*\()/i);
+  if (hit) return { kind: 'script', title: title || null, hint: hit[0].replace(/\s*\($/, '()') };
+  return null;
+}
+
+/** A client-side redirect on a stub page: <meta http-equiv="refresh" content="0; url=..."> or location = "...". */
+function clientRedirect(html) {
+  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+    if (!/http-equiv\s*=\s*["']?refresh/i.test(m[0])) continue;
+    const c = (m[0].match(/\bcontent\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i) || []);
+    const u = ((c[2] ?? c[3] ?? c[4] ?? '').match(/url\s*=\s*['"]?([^'"]+)/i) || [])[1];
+    if (u) return { url: u.trim(), via: 'meta refresh' };
+  }
+  // Script redirects only on pages with almost no visible text, so a location change inside a
+  // real application's code (on a button click, say) is not mistaken for a redirect
+  const visible = html.replace(/<script\b[\s\S]*?<\/script>|<style\b[\s\S]*?<\/style>|<[^>]+>/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (visible.length > 200) return null;
+  const js = html.match(/(?:(?:window|document|top|self|parent)\.)?location(?:\.href)?\s*=\s*["']([^"']+)["']/) || html.match(/location\.(?:replace|assign)\(\s*["']([^"']+)["']\s*\)/);
+  return js ? { url: js[1], via: 'script' } : null;
+}
+
+/**
+ * Plain HTTP: does it redirect to HTTPS, and does it ask for a login over plain HTTP?
+ * Follows up to 5 redirects that stay on this host and port over HTTP (e.g. / -> /login).
+ */
+async function checkHTTP(target) {
+  const out = { status: null, location: null, redirectsToHttps: false, server: null, path: '/', auth: null, login: null };
+  const base = `http://${hostHeader(target)}`;
+  let path = '/';
+  for (let hop = 0; hop < 6; hop++) {
+    const r = await httpGet(target, path);
+    if (r.error) return hop === 0 ? { ...out, error: r.error } : out;
+    if (hop === 0) {
+      out.status = r.status; out.location = (r.headers.location || [])[0] || null; out.server = (r.headers.server || [])[0] || null;
+    }
+    out.path = path; out.finalStatus = r.status;
+    let loc = (r.headers.location || [])[0];
+    const isRedirect = r.status >= 300 && r.status < 400 && loc;
+    const client = !isRedirect && r.status === 200 ? clientRedirect(r.body) : null;
+    if (client) { loc = client.url; out.clientRedirect = client.via; }
+    if (isRedirect || client) {
+      let u; try { u = new URL(loc, base + path); } catch { break; }
+      if (u.protocol === 'https:') { out.redirectsToHttps = true; if (hop || client) out.httpsAfter = `${path}${client ? ` by ${client.via}` : ''}`; if (client && !hop) out.location = loc; break; }
+      const samePort = Number(u.port || 80) === target.port;
+      const sameHost = [hostHeader(target).replace(/:\d+$/, ''), target.ip, target.host].filter(Boolean).map((x) => x.replace(/^\[|\]$/g, '').toLowerCase()).includes(u.hostname.replace(/^\[|\]$/g, '').toLowerCase());
+      if (u.protocol !== 'http:' || !samePort || !sameHost || hop === 5) break;
+      path = u.pathname + u.search;
+      continue;
+    }
+    if (r.status === 401) out.auth = authChallenge(r.headers);
+    if (!out.auth) out.login = loginForm(r.body, base + path);
+    break;
+  }
+  return out;
 }
 
 function httpFindings(h) {
   if (!h || h.status == null) return [];
-  if (h.redirectsToHttps) return [{ severity: 'info', category: 'plaintext', title: 'HTTP redirects to HTTPS', detail: `${h.status} → ${h.location}` }];
-  return [{ severity: 'medium', category: 'plaintext', title: 'Plain HTTP served without redirect to HTTPS',
-    detail: `GET / returned ${h.status}${h.location ? ` → ${h.location}` : ''}. Content and any logins can be read or altered in transit.` }];
+  const out = [];
+  const at = h.path && h.path !== '/' ? ` at ${h.path}` : '';
+  if (h.auth) {
+    const sc = h.auth.schemes; const realm = h.auth.realm ? ` (realm "${h.auth.realm}")` : '';
+    if (sc.includes('Basic')) {
+      out.push({ severity: 'critical', category: 'plaintext', title: 'HTTP Basic authentication over plain HTTP',
+        detail: `The server asks for a username and password${at}${realm}. Basic auth only base64-encodes them, so anyone on the network path can read the credentials. Serve it over HTTPS.` });
+    } else {
+      out.push({ severity: 'high', category: 'plaintext', title: `${sc.join('/')} authentication over plain HTTP`,
+        detail: `The server asks for a login${at}${realm}. ${sc.some((x) => x === 'NTLM' || x === 'Negotiate') ? 'NTLM challenge-responses can be captured for offline cracking or relayed' : 'The exchange can be captured for offline password cracking'}, and the session after login is unencrypted. Serve it over HTTPS.` });
+    }
+  } else if (h.login?.kind === 'form') {
+    out.push(h.login.postsToHttps
+      ? { severity: 'high', category: 'plaintext', title: 'Login page served over plain HTTP',
+        detail: `The page${at} has a password field. Its form posts to HTTPS, but the page itself can be altered in transit to send the password elsewhere. Serve the page over HTTPS.` }
+      : { severity: 'critical', category: 'plaintext', title: 'Login form over plain HTTP',
+        detail: `The page${at} has a password field that is submitted over plain HTTP, so usernames and passwords can be read on the network. Serve it over HTTPS.` });
+  } else if (h.login?.kind === 'title' || h.login?.kind === 'script') {
+    const why = h.login.kind === 'title' ? `is titled "${h.login.title}"` : `runs a login script (${h.login.hint})`;
+    out.push({ severity: 'high', category: 'plaintext', title: 'Login page over plain HTTP (likely)',
+      detail: `The page${at} ${why}. Its login form is built by script, so the password field could not be confirmed, but it would be sent over plain HTTP. Serve it over HTTPS.` });
+  }
+  if (h.redirectsToHttps && !out.length) return [{ severity: 'info', category: 'plaintext', title: 'HTTP redirects to HTTPS', detail: `${h.status} → ${h.location}${h.httpsAfter ? ` (from ${h.httpsAfter})` : ''}` }];
+  if (!h.redirectsToHttps) {
+    out.push({ severity: 'medium', category: 'plaintext', title: 'Plain HTTP served without redirect to HTTPS',
+      detail: `GET / returned ${h.status}${h.location ? ` → ${h.location}` : ''}. Content and any logins can be read or altered in transit.` });
+  }
+  return out;
 }
 
 /**
@@ -111,4 +239,4 @@ function hstsFindings(h) {
   return [];
 }
 
-module.exports = { identify, plaintextFindings, checkHTTP, httpFindings, checkHSTS, hstsFindings, PORT_SERVICE, PLAINTEXT };
+module.exports = { identify, plaintextFindings, checkHTTP, httpFindings, authChallenge, loginForm, clientRedirect, checkHSTS, hstsFindings, PORT_SERVICE, PLAINTEXT };

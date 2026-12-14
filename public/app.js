@@ -112,6 +112,15 @@ function plainServices(rs) {
   return top.length ? ` (${top.slice(0, 3).join(', ')}${top.length > 3 ? ', …' : ''})` : '';
 }
 
+/** What login, if any, a plain-HTTP endpoint asks for. */
+function httpLogin(h) {
+  if (h.auth) return badge(h.auth.schemes.includes('Basic') ? 'critical' : 'serious', '✖', `${h.auth.schemes.join(', ')} authentication`) + (h.auth.realm ? ` <span class="muted">realm "${esc(h.auth.realm)}"</span>` : '');
+  if (h.login?.kind === 'form') return h.login.postsToHttps ? badge('serious', '▲', 'password form (posts to HTTPS)') : badge('critical', '✖', 'password form over HTTP');
+  if (h.login?.kind === 'title') return badge('serious', '▲', 'login page (by title)') + ` <span class="muted">${esc(h.login.title)}</span>`;
+  if (h.login?.kind === 'script') return badge('serious', '▲', 'login page (by script)') + ` <span class="muted">${esc(h.login.hint)}</span>`;
+  return h.auth === undefined ? '' : 'none found';
+}
+
 function renderSummary() {
   const rs = state.results;
   const tls = rs.filter(isEnc);
@@ -317,7 +326,9 @@ function openDetail(key) {
   if (r.http) {
     h += `<h4>${r.tls ? 'HTTPS headers' : 'HTTP'}</h4>` + kv(r.tls
       ? [['Status', esc(r.http.status)], ['Strict-Transport-Security', r.http.hsts ? `<code>${esc(r.http.hsts)}</code>` : badge('warning', '●', 'missing')], ['Error', esc(r.http.error || '')]]
-      : [['Status', esc(r.http.status)], ['Location', esc(r.http.location || '')], ['Redirects to HTTPS', yn(r.http.redirectsToHttps)], ['Server', esc(r.http.server || '')]]);
+      : [['Status', esc(r.http.status)], ['Location', esc(r.http.location || '')], ['Redirects to HTTPS', yn(r.http.redirectsToHttps) + (r.http.clientRedirect ? ` <span class="muted">(by ${esc(r.http.clientRedirect)})</span>` : '')],
+        ['Login', httpLogin(r.http)], ['Checked page', r.http.path && r.http.path !== '/' ? `<code>${esc(r.http.path)}</code> (followed redirects)` : ''],
+        ['Server', esc(r.http.server || '')]]);
   }
   if (r.proto) {
     const P = r.proto;

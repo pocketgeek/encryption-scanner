@@ -272,7 +272,8 @@ class Probe extends EventEmitter {
   async identifySilent(t) {
     const tryHTTP = async () => {
       const h = await checkHTTP({ ...t, connectRetries: 1 }).catch(() => ({}));
-      return h.status != null ? { service: 'http', detail: `HTTP ${h.status}${h.server ? ` · ${h.server}` : ''}${h.location ? ` → ${h.location}` : ''}` } : null;
+      const login = h.auth ? ` · asks for ${h.auth.schemes.join('/')} login` : h.login?.kind === 'form' ? ' · login form over HTTP' : h.login ? ' · login page (likely)' : '';
+      return h.status != null ? { service: 'http', detail: `HTTP ${h.status}${h.server ? ` · ${h.server}` : ''}${h.location ? ` → ${h.location}` : ''}${login}` } : null;
     };
     // The port's well-known protocol first (fewest odd packets to the server), then HTTP, then the rest
     const order = ['smb', 'mssql', 'pptp', 'kerberos', 'openvpn'];

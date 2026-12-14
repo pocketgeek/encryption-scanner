@@ -341,6 +341,54 @@ t('virtualization ports: Proxmox, VMware ESXi / vCenter / Horizon', async () => 
   for (const p of ['8006', '8007', '902', '5480', '5989', '427']) assert(ports.includes(p), `default ports lack ${p}`);
 });
 
+t('plain HTTP: login prompts and forms are found and graded', async () => {
+  const http = require('http');
+  const plain = require('../src/plaintext');
+  const { gradeFindings } = require('../src/grading');
+  const pages = {
+    '/basic': (q, r) => { r.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Router admin"' }); r.end('no'); },
+    '/digest': (q, r) => { r.writeHead(401, { 'WWW-Authenticate': 'Digest realm="cam", nonce="x", qop="auth"' }); r.end(); },
+    '/ntlm': (q, r) => { r.writeHead(401, [['WWW-Authenticate', 'Negotiate'], ['WWW-Authenticate', 'NTLM']]); r.end(); },
+    '/form': (q, r) => r.end('<html><form method=post action="/do-login"><input name=u><input type="password" name=p></form></html>'),
+    '/form-https': (q, r) => r.end('<html><form action="https://secure.example/login"><input type=password name=p></form></html>'),
+    '/spa': (q, r) => r.end('<html><head><title>Sign in - Console</title></head><body><div id=app></div></html>'),
+    '/home': (q, r) => r.end('<html><title>Welcome</title><a href="/login">Sign in</a></html>'),
+    '/hop1': (q, r) => { r.writeHead(302, { Location: '/hop2' }); r.end(); },
+    '/hop2': (q, r) => { r.writeHead(301, { Location: 'http://127.0.0.1:PORT/form' }); r.end(); },
+    '/tohttps': (q, r) => { r.writeHead(302, { Location: 'https://127.0.0.1/' }); r.end(); },
+    '/elsewhere': (q, r) => { r.writeHead(302, { Location: 'http://other.example/form' }); r.end(); },
+    '/meta': (q, r) => r.end('<html><head><meta http-equiv="refresh" content="0; URL=form" /></head><body>Loading</body></html>'),
+    '/jshttps': (q, r) => r.end('<html><script>top.location.href="https://127.0.0.1:443"</script></html>'),
+    '/jslogin': (q, r) => r.end('<html><head><script>function gotoLogin() { document.cookie = "t"; }</script></head><body onload="gotoLogin()"></body></html>'),
+    '/bigapp': (q, r) => r.end(`<html><body>${'Lots of real page content. '.repeat(20)}<script>btn.onclick = () => { location.href = "/form"; }</script></body></html>`),
+  };
+  let route = '/basic';
+  const srv = http.createServer((q, r) => (pages[q.url === '/' ? route : q.url] || ((x, y) => { y.writeHead(404); y.end(); }))(q, r));
+  await new Promise((res) => srv.listen(0, '127.0.0.1', res));
+  const port = srv.address().port;
+  pages['/hop2'] = (q, r) => { r.writeHead(301, { Location: `http://127.0.0.1:${port}/form` }); r.end(); };
+  const check = async (start) => { route = start; const h = await plain.checkHTTP({ ip: '127.0.0.1', host: '127.0.0.1', port, readTimeout: 3000 }); return { h, f: plain.httpFindings(h) }; };
+  const worst = (f) => (f.find((x) => x.severity === 'critical') || f.find((x) => x.severity === 'high') || f[0] || {}).severity;
+  try {
+    let r = await check('/basic');
+    assert.deepEqual(r.h.auth, { schemes: ['Basic'], realm: 'Router admin' }); assert.equal(worst(r.f), 'critical');
+    assert.equal(gradeFindings(r.f), 'F');
+    r = await check('/digest'); assert.deepEqual(r.h.auth.schemes, ['Digest']); assert.equal(worst(r.f), 'high');
+    r = await check('/ntlm'); assert.deepEqual(r.h.auth.schemes, ['Negotiate', 'NTLM']); assert.equal(worst(r.f), 'high');
+    r = await check('/form'); assert.deepEqual(r.h.login, { kind: 'form', postsToHttps: false }); assert.equal(worst(r.f), 'critical');
+    r = await check('/form-https'); assert.equal(r.h.login.postsToHttps, true); assert.equal(worst(r.f), 'high');
+    r = await check('/spa'); assert.equal(r.h.login.kind, 'title'); assert.equal(worst(r.f), 'high');
+    r = await check('/home'); assert.equal(r.h.login, null); assert.equal(worst(r.f), 'medium');
+    r = await check('/hop1'); assert.equal(r.h.path, '/form'); assert.equal(r.h.status, 302); assert.equal(r.h.login.kind, 'form'); assert.equal(worst(r.f), 'critical');
+    r = await check('/tohttps'); assert.equal(r.h.redirectsToHttps, true); assert.equal(r.f.length, 1); assert.equal(r.f[0].severity, 'info');
+    r = await check('/meta'); assert.equal(r.h.clientRedirect, 'meta refresh'); assert.equal(r.h.path, '/form'); assert.equal(worst(r.f), 'critical');
+    r = await check('/jshttps'); assert.equal(r.h.redirectsToHttps, true); assert.equal(r.f[0].severity, 'info');
+    r = await check('/jslogin'); assert.equal(r.h.login.kind, 'script'); assert.equal(r.h.login.hint, 'gotoLogin()'); assert.equal(worst(r.f), 'high');
+    r = await check('/bigapp'); assert.equal(r.h.path, '/'); assert.equal(r.h.login, null); // redirects in a real page's code are not followed
+    r = await check('/elsewhere'); assert.equal(r.h.login, null); assert.equal(r.h.path, '/'); // off-host redirects are not followed
+  } finally { srv.close(); }
+});
+
 // ---- protocol module test files ----
 const { execFileSync } = require('child_process');
 for (const f of fs.readdirSync(__dirname).filter((x) => x.endsWith('.test.js')).sort()) {
