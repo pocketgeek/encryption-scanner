@@ -1,0 +1,127 @@
+# Encryption Scanner
+
+Scans subnets, address ranges and hosts for ports that offer encryption, then works out
+which protocol versions, ciphers, key exchanges and features each one supports: SSL/TLS
+(SSL 2.0 to TLS 1.3, directly or via STARTTLS), SSH, RDP, IPsec IKE, SMB, SQL Server,
+Kerberos, VNC, IPMI, SNMP, OpenVPN, PPTP, DTLS, QUIC and WireGuard. It also flags services
+that offer no encryption at all. Results appear in a web dashboard, and you configure scans
+from that dashboard too. A separate **Probe** tab port-scans a single host (TCP and UDP) and
+adds what it finds to the scan targets.
+
+The app has **no npm dependencies**. Every handshake is built and parsed byte by byte in
+JavaScript (`src/tls/`, `src/ssh/`, `src/smb/`, ...). That way old protocols and ciphers can
+still be detected after OpenSSL and Node have dropped them. `node:crypto` is used only for
+primitives: random bytes, hashes and fingerprints, key-exchange public values, the AEAD and
+HKDF steps needed to decrypt TLS 1.3 / QUIC handshakes, and X.509 signature checks for
+chain validation. The one exception is the HSTS check, which reads an HTTP header through
+Node's own HTTPS client (cipher analysis never depends on it).
+
+## Screenshots
+
+Scan of `www.google.com` on ports 80, 443 and 443/udp (QUIC). The name resolves to eight
+addresses, so the scan found 24 endpoints.
+
+**Overview:** summary counts, protocol support, grades, the most common findings and
+post-quantum key exchange.
+
+![Dashboard overview](docs/screenshots/overview.jpg)
+
+**Results:** one row per endpoint. Columns sort, and the bar above them filters by text,
+grade or protocol, high/critical findings, unencrypted ports, and missing post-quantum key
+exchange. CSV, JSON and PDF exports keep the filters.
+
+![Results table](docs/screenshots/results.jpg)
+
+**Endpoint details:** click a row to see its findings, HTTP headers, every cipher suite
+accepted for each protocol version, and the certificate chain.
+
+![Endpoint details](docs/screenshots/details.jpg)
+
+![Cipher suites per protocol version](docs/screenshots/ciphers.jpg)
+
+**PDF report:** built in pure JavaScript, without a browser (first page shown).
+
+![PDF report, first page](docs/screenshots/pdf-report.jpg)
+
+## Requirements
+
+* Node.js 18 or newer (Fedora: `sudo dnf install nodejs`)
+
+## Run
+
+```bash
+npm start                  # dashboard at http://127.0.0.1:8088/
+HOST=0.0.0.0 PORT=9000 DASH_USER=admin DASH_PASS=secret npm start   # listen on the network, with basic auth
+npm run scan -- mail.example.com:25 --service smtp                     # one-off CLI scan
+npm run scan -- 10.0.0.5:623 --service ipmi                            # UDP services: ike, ipmi, snmp, quic, dtls, wireguard (or --udp)
+npm test                   # offline self-tests
+```
+
+The config and scan history are stored as JSON in `data/`. Set `DATA_DIR` to store them somewhere else.
+
+## What it checks
+
+| Area | Details |
+|---|---|
+| Discovery | TCP connect scan of every target × port, plus UDP probes that only count a port as open when the protocol answers. Targets can be CIDRs, ranges, single IPs, hostnames or IPv6 addresses, with optional ports per target (`host:22,80-90,161/udp,500/udp/ike`) and an exclusion list. |
+| Probe tab | Stand-alone TCP/UDP port scan of one host (common ports, 1–1024, all 65535 or custom). Identifies services by banner, TLS, HTTP and protocol handshakes. UDP ports get protocol-specific payloads (DNS, NTP, SNMP, IKE, IPMI, QUIC, DTLS, OpenVPN, SSDP, …) and are reported open, closed or open\|filtered. Selected ports can be written to the targets as `host:ports`. |
+| TLS detection | Direct TLS, plus STARTTLS for SMTP, IMAP, POP3, FTP, LDAP, XMPP, NNTP, Sieve, PostgreSQL, MySQL and RDP. On unknown ports it detects STARTTLS services from their banner. |
+| Protocols | SSL 2.0 (its own wire format), SSL 3.0, and TLS 1.0, 1.1, 1.2 and 1.3. SSL 1.0 was never released and has no wire format, so nothing can test for it. |
+| Cipher suites | About 350 IANA, legacy and vendor suites, plus all SSL 2.0 cipher kinds, enumerated per protocol. Each suite is rated insecure, weak, acceptable or strong, with the reasons. |
+| Server preference | Whether the server enforces its own cipher order, and what that order is. |
+| Key exchange | DH parameter size, ECDHE curve and RSA-export key size for each suite, and the supported groups and curves for TLS ≤1.2 and TLS 1.3 (TLS 1.3 groups are found through HelloRetryRequest). |
+| Features | Secure renegotiation, TLS_FALLBACK_SCSV, TLS compression (CRIME), heartbeat extension, extended master secret, encrypt-then-MAC, session tickets, OCSP stapling, ALPN, and extension intolerance. |
+| SSH | Banner and software version, SSH-1 support, and every key-exchange, host-key, cipher, MAC and compression algorithm, rated, in server order. Host keys with type, size and SHA256 fingerprint (one real key exchange per key type). Terrapin (CVE-2023-48795) and small group-exchange moduli. |
+| RDP | Security negotiation: Standard RDP Security (RC4), TLS, CredSSP/NLA, early user auth and RDSTLS, and whether NLA is enforced. For legacy Standard RDP Security, the accepted encryption methods (40/56/128-bit RC4, FIPS), the encryption level, and the server key (catches the well-known 512-bit proprietary key). The full TLS analysis also runs over the RDP TLS upgrade. RDP is detected on non-standard ports too. |
+| IPsec IKE (UDP) | IKEv2 IKE_SA_INIT enumeration of encryption, PRF, integrity and DH groups (follows COOKIE and INVALID_KE_PAYLOAD). IKEv1 Main Mode transform sets (encryption/hash/auth/group). IKEv1 Aggressive Mode with PSK (offline PSK cracking). Vendor IDs. UDP 500 by default; add 4500 for NAT-T. |
+| DNS | Hostnames are re-resolved at the start of every scan, by a new resolver instance per lookup, sent directly to the upstream DNS servers so local caches (systemd-resolved, nscd) are bypassed. All A/AAAA records are scanned, every connection goes to the resolved IP, and SNI still uses the name. With systemd-resolved, each network's own DNS servers and domains are used automatically (split DNS): names under a VPN's domain go to the VPN's DNS server, short names get the networks' search domains, and reverse lookups ask every network's servers. DNS servers set in the config replace all of this. `/etc/hosts` entries are honoured. Every address with results also gets a reverse (PTR) lookup, so endpoints show both the name and the IP: the IP under a host name, the PTR name under an IP (and under a host name whose PTR differs). Reverse names are in the details panel, CSV (`reverse_dns`), PDF and Probe tab; turn them off with the Reverse DNS option. |
+| SMB | SMB1 support, every SMB2/3 dialect, signing enabled vs required (NTLM relay), SMB 3.1.1 encryption ciphers (AES-128/256 CCM/GCM), signing algorithms, compression, and the anonymous NTLM challenge (domain and host names, OS version). Port 139 via NetBIOS. |
+| SQL Server | PRELOGIN encryption mode (off / optional / required / not supported), version and product, TDS 8.0 strict. The full TLS analysis runs inside the TDS packets. |
+| Kerberos | Which encryption types the KDC accepts for the initial login (DES, RC4, AES-SHA1, AES-SHA2), AS-REP roasting exposure, realm and clock skew. |
+| VNC | RFB version and every security type, including VeNCrypt subtypes (plaintext Plain, anonymous TLS, X509). The full TLS analysis runs through VeNCrypt or anonymous TLS. |
+| IPMI / BMC | IPMI 1.5 auth types (none, straight password, MD5), anonymous and null users, RMCP+ cipher suites 0–17 (cipher 0 = authentication bypass), and the RAKP hash disclosure. No usernames are tried. |
+| SNMP | SNMPv3 engine discovery (engine ID, boots, uptime). Unencrypted SNMPv1/v2c is tested with a random community and with the community strings in the config (default `public, private`; add your own as a comma-separated list). A community that works is a finding (critical for the defaults), and the endpoint is flagged as cleartext SNMP. If no community works, v1/v2c is reported as inconclusive, since agents ignore wrong communities. |
+| OpenVPN | Whether the control channel is protected by tls-auth / tls-crypt. If it isn't, the full TLS analysis runs inside the OpenVPN control channel, over TCP or UDP. |
+| PPTP | Detection with vendor, host name and firmware; flagged because MS-CHAPv2/MPPE is broken. |
+| DTLS / QUIC | DTLS 1.0/1.2 versions, cipher suites and certificate (AnyConnect, RDP-UDP, CoAP). QUIC version negotiation and the TLS 1.3 handshake inside QUIC: ciphers, groups, ALPN and certificate. |
+| WireGuard | Closed vs open\|filtered only. WireGuard never answers anyone without valid keys and has no cipher negotiation, so it can't be confirmed or rated from outside. |
+| No encryption | Telnet, rlogin/rsh/rexec, FTP/SMTP/IMAP/POP3/LDAP/XMPP/NNTP/Sieve without STARTTLS, PostgreSQL/MySQL without SSL, Redis, MongoDB, and plain HTTP that doesn't redirect to HTTPS. HSTS on HTTPS sites. |
+| Certificate | Chain, subject, issuer, SANs, validity, key type and size, signature algorithm, self-signed status and hostname match. The chain is validated against the system CA store, Node's bundled roots and any private CAs you add (missing intermediates, unknown roots, bad signatures). On TLS 1.3-only servers the certificate is read by decrypting the handshake. |
+| Post-quantum | Dashboard summary of which endpoints offer hybrid post-quantum key exchange (TLS X25519MLKEM768 and friends, SSH mlkem768x25519 / sntrup761). |
+| Changes | Each scan is compared with the previous completed scan of the same targets: changed certificates or SSH host keys, grade drops, new weaknesses, and endpoints that appeared or disappeared. |
+| Findings / grade | DROWN, POODLE, BEAST, SWEET32, FREAK, Logjam, CRIME, RC4, NULL/anon/export ciphers, missing forward secrecy, weak DH, and certificate problems. Each endpoint gets a letter grade (A+ to F); certificate problems are reported separately from the grade. |
+
+Not included: anything that needs credentials (IKE Phase 2/ESP proposals, SNMPv3 auth/priv algorithms, per-share SMB encryption,
+LDAP signing/channel binding, RADIUS), RDP CredSSP/NTLM details, and active vulnerability exploitation tests (Heartbleed memory
+reads, ROBOT oracles, renegotiation DoS).
+
+## Reports
+
+The Results tab can export each scan as CSV, as JSON (everything, including full cipher lists), or as a PDF report
+(**Save PDF**). The PDF honours the search and filters currently set in the dashboard. It contains the summary,
+protocol and grade charts, the most common findings, the changes since the previous scan, the endpoint table and
+a section per endpoint with its findings, weak algorithms, certificate and SSH host keys. The JSON export and
+CSV are also available at `/api/scans/<id>.json` and `.csv`; the PDF is at `/api/scans/<id>.pdf`, which takes the
+filters as `?q=&grade=&proto=&issues=1&nontls=1`.
+
+The PDF is written by the app itself (`src/pdf.js`, `src/ttf.js`, `src/shape.js`), with no browser or external tools.
+Text uses the bundled DejaVu Sans fonts in `fonts/` (Latin, Greek, Cyrillic, Hebrew, Arabic and symbols; licence in
+`fonts/DejaVu-LICENSE.txt`), embedded and subsetted to the characters used. Characters DejaVu lacks, such as Chinese,
+Japanese, Korean, Thai or Indian scripts, are taken from TrueType fonts installed on the system (Droid Sans Fallback,
+Nanum Gothic and others are tried first, then every `.ttf`/`.ttc` under the usual font folders, including
+`~/.local/share/fonts`). Add more with the `PDF_FALLBACK_FONTS` environment variable (a `:`-separated list of font files).
+
+Text is shaped with the fonts' own OpenType rules: right-to-left runs are reordered (numbers stay left-to-right,
+brackets are mirrored), Arabic letters join and form lam-alef ligatures, Indic syllables get their vowel signs
+reordered, reph, half forms and conjuncts, and accents and marks are positioned over their letters. Copying text out
+of the PDF gives back the original characters. Fonts with PostScript (CFF) outlines, such as `.otf` files and the
+variable Noto CJK collection, can't be embedded; a character found in no usable font prints as `?`. Khmer, Myanmar
+and Tibetan are not reordered.
+
+## Notes
+
+* Analysing one endpoint fully takes roughly 30–200 handshakes. On large ranges, lower
+  "hosts analysed in parallel" or add a delay between handshakes if IDS/IPS or rate
+  limiting is a concern. Turning off "enumerate every cipher suite" switches to a quick
+  check of protocol support only.
+* Only scan networks you are authorised to test.

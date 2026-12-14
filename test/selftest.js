@@ -1,0 +1,320 @@
+'use strict';
+// Offline self-tests (no network). Run: npm test
+const assert = require('assert');
+const { suiteInfo, ssl2Info, SUITES, LEGACY_SUITE_IDS } = require('../src/tls/ciphers');
+const { buildClientHello, buildSSLv2Hello } = require('../src/tls/hello');
+const { splitRecords, splitHandshake, parseServerHello } = require('../src/tls/parser');
+const { parsePorts, buildTargets } = require('../src/targets');
+const { grade } = require('../src/grading');
+
+let n = 0;
+const pending = [];
+const t = (name, fn) => {
+  const r = fn();
+  if (r && typeof r.then === 'function') { pending.push(r.then(() => { n++; console.log(`ok - ${name}`); }, (e) => { console.error(`not ok - ${name}\n${e.stack || e}`); process.exitCode = 1; })); return; }
+  n++; console.log(`ok - ${name}`);
+};
+
+t('cipher registry size', () => assert(SUITES.size > 330, `only ${SUITES.size}`));
+t('classify strong', () => {
+  const c = suiteInfo(0xc02f);
+  assert.equal(c.kx, 'ECDHE'); assert.equal(c.auth, 'RSA'); assert.equal(c.cipher, 'AES');
+  assert.equal(c.bits, 128); assert.equal(c.mode, 'GCM'); assert.equal(c.strength, 'strong');
+});
+t('classify export', () => { const c = suiteInfo(0x0003); assert(c.export); assert.equal(c.strength, 'insecure'); assert.equal(c.bits, 40); });
+t('classify 3DES weak', () => { const c = suiteInfo(0x000a); assert.equal(c.strength, 'weak'); assert.equal(c.blockBits, 64); });
+t('classify anon', () => assert.equal(suiteInfo(0x0034).auth, 'none'));
+t('classify CBC acceptable', () => assert.equal(suiteInfo(0xc013).strength, 'acceptable'));
+t('classify TLS1.3', () => { const c = suiteInfo(0x1301); assert(c.tls13); assert.equal(c.strength, 'strong'); });
+t('classify SSLv2', () => { const c = ssl2Info(0x0700c0); assert.equal(c.cipher, '3DES'); assert.equal(ssl2Info(0x020080).strength, 'insecure'); });
+t('no unknown ciphers in registry', () => {
+  const bad = [...SUITES.values()].filter((c) => c.cipher === '?' && !/SHA(256|384)_SHA|NULL/.test(c.name));
+  assert.deepEqual(bad.map((c) => c.name), []);
+});
+t('no TLS1.3 suites in legacy pool', () => assert(!LEGACY_SUITE_IDS.includes(0x1301)));
+
+t('ClientHello structure', () => {
+  const h = buildClientHello({ version: 0x0303, ciphers: [0xc02f, 0x002f], sni: 'example.com' });
+  const { records } = splitRecords(h.record);
+  assert.equal(records.length, 1); assert.equal(records[0].type, 22);
+  const { msgs } = splitHandshake(records[0].payload);
+  assert.equal(msgs[0].type, 1);
+  assert.equal(msgs[0].body.readUInt16BE(0), 0x0303);
+  assert(h.handshake.length < 256 || h.handshake.length >= 512, 'padding window avoided');
+  assert(h.record.includes(Buffer.from('example.com')));
+});
+t('SSLv3 hello has no extensions', () => {
+  const h = buildClientHello({ version: 0x0300, ciphers: [0x000a] });
+  // 4 hdr + 2 ver + 32 rnd + 1 sid + 2+2 ciphers + 1+1 comp = 45
+  assert.equal(h.handshake.length, 45);
+  assert.equal(h.record.readUInt16BE(1), 0x0300);
+});
+t('SSLv2 hello header', () => {
+  const b = buildSSLv2Hello([0x010080, 0x0700c0]);
+  assert(b[0] & 0x80); assert.equal(b[2], 1); assert.equal(b.readUInt16BE(3), 2);
+});
+t('parse ServerHello', () => {
+  const body = Buffer.concat([Buffer.from([3, 3]), Buffer.alloc(32, 7), Buffer.from([0]), Buffer.from([0xc0, 0x2f, 0]),
+    Buffer.from([0, 5, 0xff, 0x01, 0, 1, 0])]);
+  const sh = parseServerHello(body);
+  assert.equal(sh.cipher, 0xc02f); assert.equal(sh.version, 0x0303); assert(sh.extensions.has(0xff01));
+});
+
+t('ports', () => {
+  const p = parsePorts('443, 8000-8002, 2525/smtp');
+  assert.equal(p.length, 5); assert.equal(p.find((x) => x.port === 2525).service, 'smtp');
+});
+t('targets', () => {
+  const ports = parsePorts('443');
+  const { hosts, errors } = buildTargets('10.0.0.0/30\n10.0.1.5-7\nexample.com:8443,25/smtp\n[::1]:443\n# comment', '10.0.1.6', ports);
+  assert.deepEqual(errors, []);
+  const names = hosts.map((h) => h.host);
+  assert.deepEqual(names, ['10.0.0.1', '10.0.0.2', '10.0.1.5', '10.0.1.7', 'example.com', '::1']);
+  const ex = hosts.find((h) => h.host === 'example.com');
+  assert.deepEqual(ex.ports, [{ port: 8443, transport: 'tcp', service: null }, { port: 25, transport: 'tcp', service: 'smtp' }]);
+});
+t('per-target ports override defaults', () => {
+  const def = parsePorts('22, 443');
+  const { hosts, errors } = buildTargets('a.example : 80 - 82, 8443\n10.9.9.0/31:25/smtp\nb.example\n10.1.1.1:', '', def);
+  assert.deepEqual(hosts.find((h) => h.host === 'a.example').ports.map((p) => p.port), [80, 81, 82, 8443]);
+  assert.deepEqual(hosts.find((h) => h.host === 'b.example').ports.map((p) => p.port), [22, 443]);
+  assert.deepEqual(hosts.find((h) => h.host === '10.9.9.0').ports, [{ port: 25, transport: 'tcp', service: 'smtp' }]);
+  assert.equal(errors.length, 1); assert(/line 4/.test(errors[0]));
+});
+t('grading', () => {
+  const g = grade({ protocols: { SSLv3: { supported: true, ciphers: [{ ...suiteInfo(0x000a) }] }, 'TLS1.2': { supported: true, ciphers: [{ ...suiteInfo(0xc02f) }] } }, features: {} });
+  assert.equal(g.grade, 'C');
+  assert(g.findings.some((f) => /SSL 3.0/.test(f.title)));
+});
+
+const ssh = require('../src/ssh/ssh');
+const sshAlg = require('../src/ssh/algorithms');
+t('SSH KEXINIT round trip', () => {
+  const lists = { kex: ['curve25519-sha256'], hostkey: ['ssh-ed25519'], cipher: ['aes128-ctr'], mac: ['hmac-sha2-256'], compression: ['none'] };
+  const pkt = ssh.packet(ssh.kexinitPayload(lists));
+  assert.equal((pkt.length) % 8, 0);
+  const { payloads } = ssh.splitPackets(pkt);
+  const k = ssh.parseKexinit(payloads[0]);
+  assert.deepEqual(k.kex, ['curve25519-sha256', 'ext-info-c']); assert.deepEqual(k.cipherS2C, ['aes128-ctr']);
+});
+t('SSH host key parse (ed25519)', () => {
+  const str = (b) => Buffer.concat([Buffer.from([0, 0, 0, b.length]), b]);
+  const blob = Buffer.concat([str(Buffer.from('ssh-ed25519')), str(Buffer.alloc(32, 1))]);
+  const k = ssh.parseHostKey(blob);
+  assert.equal(k.keyType, 'Ed25519'); assert(k.fingerprint.startsWith('SHA256:'));
+});
+t('SSH ratings', () => {
+  assert.equal(sshAlg.rate(sshAlg.CIPHER, 'arcfour').strength, 'insecure');
+  assert.equal(sshAlg.rate(sshAlg.HOSTKEY, 'ssh-ed25519-cert-v01@openssh.com').strength, 'strong');
+  assert.equal(sshAlg.rate(sshAlg.KEX, 'diffie-hellman-group1-sha1').strength, 'insecure');
+});
+t('SSH grading: SSH-1 and Terrapin', () => {
+  const g = grade({ ssh: { ssh1: true, ssh2: true, banner: 'SSH-1.99-x', hostKeys: [], features: { terrapinVulnerable: true },
+    algorithms: { kex: [sshAlg.rate(sshAlg.KEX, 'curve25519-sha256')], hostkey: [], cipher: [], mac: [], compression: [] } } });
+  assert.equal(g.grade, 'F'); assert(g.findings.some((f) => /Terrapin/.test(f.title)));
+});
+
+const ike = require('../src/ike/ike');
+const rdp = require('../src/rdp/rdp');
+const { upstreamServers } = require('../src/dns');
+t('IKEv2 IKE_SA_INIT structure', () => {
+  const spi = Buffer.alloc(8, 7);
+  const p = ike.v2Packet(spi, ike.fullSets(), 19);
+  assert.equal(p.readUInt32BE(24), p.length); assert.equal(p[17], 0x20); assert.equal(p[18], 34); assert.equal(p[16], 33);
+  const parsed = ike.parseV2(p);
+  assert.equal(parsed.keGroup, 19);
+});
+t('IKEv1 Main Mode structure', () => {
+  const p = ike.v1Packet(Buffer.alloc(8, 1), 2, [[1, ike.v1SA([[[7, 256], 4, 1, 14]])]]);
+  const parsed = ike.parseV1(p);
+  assert.equal(parsed.version, 0x10); assert.equal(parsed.selected[1], 7); assert.equal(parsed.selected[14], 256); assert.equal(parsed.selected[4], 14);
+});
+t('RDP PDUs', () => {
+  assert.equal(rdp.connectionRequest(3).toString('hex'), '030000130ee000000000000100080003000000');
+  const m = rdp.mcsConnectInitial(0x03, 0);
+  assert.equal(m.readUInt16BE(2), m.length);
+  const i = m.indexOf(Buffer.from([0x02, 0xc0, 0x0c, 0x00])); assert.equal(m.readUInt32LE(i + 4), 3);
+});
+t('RDP proprietary key parse', () => {
+  const le = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+  const mod = Buffer.alloc(64, 0x11); mod[63] = 0xc0;
+  const rsa = Buffer.concat([Buffer.from('RSA1'), le(72), le(512), le(63), le(65537), mod, Buffer.alloc(8)]);
+  const blob = Buffer.concat([le(1), le(1), le(1), Buffer.from([6, 0, rsa.length, 0]), rsa]);
+  const k = rdp.parseServerCert(blob);
+  assert.equal(k.bits, 512); assert.equal(k.type, 'proprietary');
+});
+t('DNS servers from config', () => assert.deepEqual(upstreamServers('9.9.9.9, 1.1.1.1').servers, ['9.9.9.9', '1.1.1.1']));
+// ---- trust, changes, plaintext, probe helpers ----
+const fs = require('fs');
+const path = require('path');
+const { verifyChain } = require('../src/trust');
+const der = (n) => fs.readFileSync(path.join(__dirname, 'fixtures', `${n}.der`));
+const pemOf = (b) => `-----BEGIN CERTIFICATE-----\n${b.toString('base64').match(/.{1,64}/g).join('\n')}\n-----END CERTIFICATE-----`;
+t('chain trust: complete chain to an added CA', () => {
+  const r = verifyChain([der('leaf'), der('int')], pemOf(der('ca')));
+  assert.equal(r.status, 'trusted'); assert.equal(r.extraCA, true); assert.equal(r.path.length, 3);
+});
+t('chain trust: missing intermediate', () => assert.equal(verifyChain([der('leaf')], pemOf(der('ca'))).status, 'incomplete-chain'));
+t('chain trust: unknown root', () => assert.equal(verifyChain([der('leaf'), der('int'), der('ca')], '').status, 'untrusted-root'));
+t('chain trust: self-signed', () => assert.equal(verifyChain([der('ca')], '').status, 'self-signed'));
+t('chain trust: wrong intermediate does not verify', () => assert.notEqual(verifyChain([der('leaf'), der('ca')], pemOf(der('ca'))).status, 'trusted'));
+
+const { diffScans } = require('../src/changes');
+t('change detection: certificate, host key, grade, new weakness, endpoints', () => {
+  const cert = (fp) => ({ chain: [{ fingerprintSHA256: fp, subject: { text: 'CN=a' }, issuer: { text: 'CN=ca' }, key: { type: 'EC', bits: 256 }, notAfter: '2030-01-01' }] });
+  const prev = { results: [
+    { host: 'a', ip: '1.1.1.1', port: 443, grade: 'A', cert: cert('aa'), findings: [] },
+    { host: 'a', ip: '1.1.1.1', port: 22, grade: 'A', ssh: { hostKeys: [{ type: 'ssh-ed25519', fingerprint: 'SHA256:x' }] }, findings: [] },
+    { host: 'a', ip: '1.1.1.1', port: 25, grade: 'A', findings: [] },
+  ] };
+  const cur = [
+    { host: 'a', ip: '1.1.1.1', port: 443, grade: 'C', cert: cert('bb'), findings: [{ severity: 'high', category: 'cipher', title: 'RC4 offered' }] },
+    { host: 'a', ip: '1.1.1.1', port: 22, grade: 'A', ssh: { hostKeys: [{ type: 'ssh-ed25519', fingerprint: 'SHA256:y' }] }, findings: [] },
+    { host: 'a', ip: '1.1.1.1', port: 8443, grade: 'A', findings: [] },
+  ];
+  const ch = diffScans(prev, cur);
+  const titles = ch.map((c) => c.title).join('|');
+  for (const want of ['Certificate changed', 'SSH host key changed', 'Grade dropped A → C', 'New weakness: RC4 offered', 'New endpoint', 'no longer found']) assert(titles.includes(want), want);
+  assert.equal(ch.find((c) => /host key/.test(c.title)).severity, 'high');
+  assert(cur[0].changes.length >= 3);
+});
+
+const plain = require('../src/plaintext');
+t('plaintext identification', () => {
+  assert.equal(plain.identify(2323, null, Buffer.from([0xff, 0xfd, 0x18])), 'telnet');
+  assert.equal(plain.identify(21, 'ftp', Buffer.from('220 hi\r\n')), 'ftp');
+  assert.equal(plain.identify(8080, null, Buffer.alloc(0)), 'http');
+  assert.equal(plain.identify(12345, null, Buffer.from('xyz')), null);
+  assert.equal(plain.plaintextFindings('telnet')[0].severity, 'critical');
+  assert.equal(plain.httpFindings({ status: 301, location: 'https://x/', redirectsToHttps: true })[0].severity, 'info');
+  assert.equal(plain.hstsFindings({ status: 200, hsts: null })[0].title, 'No HSTS header');
+});
+
+const { formatPorts } = require('../src/targets');
+const { applyToTargets, fromBanner } = require('../src/probe');
+t('UDP port syntax and formatting', () => {
+  const ps = parsePorts('22,80-83,161/udp,500/ike,1194/tcp/openvpn');
+  assert.deepEqual(ps.find((p) => p.port === 500), { port: 500, transport: 'udp', service: 'ike' });
+  assert.equal(ps.find((p) => p.port === 1194).transport, 'tcp');
+  assert.equal(formatPorts(ps), '22,80-83,1194/openvpn,161/udp,500/udp/ike');
+});
+t('probe results applied to targets', () => {
+  const ports = [{ port: 22, transport: 'tcp' }, { port: 443, transport: 'tcp' }, { port: 161, transport: 'udp', service: 'snmp' }];
+  let r = applyToTargets('# c\n10.0.0.0/24\nhost.example:80\n', 'host.example', ports, formatPorts);
+  assert.equal(r.line, 'host.example:22,443,161/udp/snmp'); assert.equal(r.replaced, 'host.example:80');
+  assert.equal(r.text, '# c\n10.0.0.0/24\nhost.example:22,443,161/udp/snmp\n');
+  r = applyToTargets('10.0.0.1\n', '2001:db8::1', ports.slice(0, 1), formatPorts);
+  assert.equal(r.text, '10.0.0.1\n[2001:db8::1]:22\n');
+  assert.equal(fromBanner(Buffer.from('SSH-2.0-OpenSSH_9.9\r\n')).service, 'ssh');
+  assert.equal(fromBanner(Buffer.from('* OK IMAP4rev1 ready\r\n')).service, 'imap');
+});
+
+t('probe time estimate', () => {
+  const { estimateSeconds, Probe } = require('../src/probe');
+  assert.equal(estimateSeconds({ udpCount: 65535 }), 804);           // 256 at a time × 1.5 s × 2 tries + second pass
+  assert.equal(estimateSeconds({ tcpCount: 65535 }), 492);           // 400 at a time × 1.5 s × 2 tries
+  assert.equal(estimateSeconds({ udpCount: 22 }), 5);                // short list: handshakes + payload
+  const e = new Probe('t', { host: 'x', tcp: '1-1024', udp: 'all' }, {}).estimate();
+  assert.equal(e.tcpCount, 1024); assert.equal(e.udpCount, 65535); assert.equal(e.listsSilentUdp, false);
+});
+
+t('PDF writer: valid structure, xref offsets, wrapping, multi-page report', () => {
+  const { Doc, wrap } = require('../src/pdf');
+  const { reportPDF } = require('../src/report');
+  const d = new Doc({ footer: (p, n) => `page ${p} of ${n}` });
+  d.heading('Test (with parens) and \\ backslash → arrow');
+  for (let i = 0; i < 120; i++) d.paragraph(`Line ${i} café`);
+  const buf = d.toBuffer({ title: 'x' });
+  const s = buf.toString('latin1');
+  assert(s.startsWith('%PDF-1.4') && s.trimEnd().endsWith('%%EOF'));
+  const startxref = Number(s.match(/startxref\n(\d+)/)[1]);
+  assert.equal(s.slice(startxref, startxref + 4), 'xref');
+  const offs = [...s.slice(startxref).matchAll(/^(\d{10}) 00000 n $/gm)].map((m) => Number(m[1]));
+  offs.forEach((o, i) => assert.equal(s.slice(o, o + `${i + 1} 0 obj`.length), `${i + 1} 0 obj`));
+  assert(Number(s.match(/\/Type \/Pages .*\/Count (\d+)/)[1]) >= 3);
+  assert(wrap('a'.repeat(300), 'F1', 9, 100).length > 1);
+  const r = reportPDF({ id: 't', status: 'completed', results: [{ host: 'h', port: 443, encrypted: true, grade: 'F', protocolList: ['SSLv3'],
+    findings: [{ severity: 'critical', category: 'protocol', title: 'SSL 3.0 supported', detail: 'POODLE' }] }] }, { filters: {} });
+  assert(r.toString('latin1').startsWith('%PDF-'));
+});
+
+t('PDF fonts: embedded subset TrueType with ToUnicode; bidi and OpenType shaping; standard-font fallback', () => {
+  const { Doc } = require('../src/pdf');
+  const { TrueTypeFont, loadFont } = require('../src/ttf');
+  const ft = loadFont(path.join(__dirname, '..', 'fonts', 'DejaVuSans.ttf'));
+  assert(ft && ft.glyphFor(0x416) > 0 && ft.glyphFor(0x41) > 0); // Ж, A
+  const sub = ft.subset([0, ft.glyphFor(0x41), ft.glyphFor(0x1fb)]); // ǻ is a composite glyph
+  assert(sub.order.length > 3 && sub.font.length < 20000);
+  assert.throws(() => new TrueTypeFont(sub.font, 'subset')); // subset intentionally has no cmap
+  const d = new Doc();
+  assert(d.usesEmbeddedFonts);
+  d.paragraph('Ελληνικά Русский café ✔ → ≥');
+  const pdfText = d.toBuffer().toString('latin1');
+  assert(/\/Subtype \/CIDFontType2/.test(pdfText) && /\/FontFile2/.test(pdfText) && /\/ToUnicode/.test(pdfText) && /[A-Z]{6}\+DejaVuSans/.test(pdfText));
+  const { bidiRuns, shapeRun } = require('../src/shape');
+  // bidi: numbers stay left-to-right inside RTL text, bracket pairs mirror and stay in the RTL run
+  assert.deepEqual(bidiRuns('port 443 עמוד 12 (שלום) end').map((r) => r.text), ['port 443 ', ' (שלום)', '12', 'עמוד ', ' end']);
+  // Arabic: joined forms from the font's GSUB, visual order reversed, lam-alef ligature
+  const iso = ['ب', 'ي', 'ت'].map((c) => ft.glyphFor(c.codePointAt(0)));
+  const ar = shapeRun(ft, 'بيت', true).glyphs;
+  assert.equal(ar.length, 3); assert.equal(ar[0].text, 'ت'); assert(ar.every((g, k) => g.g !== iso[2 - k]));
+  assert.equal(shapeRun(ft, 'لا', true).glyphs.length, 1);
+  // combining accent is positioned by GPOS over its base (no advance of its own)
+  const acc = shapeRun(ft, 'e\u0301', false);
+  assert.equal(acc.width, ft.advance(ft.glyphFor(0x65)));
+  // Indic (only when a Devanagari font is installed)
+  const deva = ['/usr/share/fonts/google-droid-sans-fonts/DroidSansDevanagari-Regular.ttf', '/usr/share/fonts/google-noto/NotoSansDevanagari-Regular.ttf'].map(loadFont).find(Boolean);
+  if (deva) {
+    assert.deepEqual(shapeRun(deva, 'कि', false).glyphs.map((g) => g.text), ['ि', 'क']);           // pre-base vowel sign reordered
+    assert.equal(shapeRun(deva, 'क्ष', false).glyphs.length, 1);                                  // conjunct
+    assert.deepEqual(shapeRun(deva, 'धर्म', false).glyphs.map((g) => g.text), ['ध', 'म', 'र्']);  // reph after its base
+  }
+  const legacy = new Doc({ embedFonts: false });
+  legacy.paragraph('café');
+  assert(/\/BaseFont \/Helvetica/.test(legacy.toBuffer().toString('latin1')));
+});
+
+t('Local names: NetBIOS node status parsing, mDNS reverse names, private address check', () => {
+  const { parseNbstat, nbstatQuery, arpaName, isLocalAddress } = require('../src/localnames');
+  const q = nbstatQuery(0x1234);
+  assert.equal(q.length, 50); assert.equal(q.readUInt16BE(0), 0x1234); assert.equal(q.readUInt16BE(46), 0x21);
+  // response: header, answer name (echo of query name), NBSTAT RR with two names and a MAC
+  const name = q.subarray(12, 46);
+  const ent = (n, suffix, flags) => { const b = Buffer.alloc(18, 0x20); b.write(n, 0, 'latin1'); b[15] = suffix; b.writeUInt16BE(flags, 16); return b; };
+  const rd = Buffer.concat([Buffer.from([2]), ent('WORKGROUP', 0x00, 0x8400), ent('BACKUP', 0x00, 0x0400), Buffer.from([0x3c, 0x2a, 0xf4, 0x96, 0x5e, 0xa2])]);
+  const hdr = Buffer.alloc(12); hdr.writeUInt16BE(0x1234, 0); hdr.writeUInt16BE(0x8400, 2); hdr.writeUInt16BE(1, 6);
+  const rr = Buffer.alloc(10); rr.writeUInt16BE(0x21, 0); rr.writeUInt16BE(1, 2); rr.writeUInt16BE(rd.length, 8);
+  const st = parseNbstat(Buffer.concat([hdr, name, rr, rd]));
+  assert.deepEqual(st.names.map((x) => [x.name, x.group]), [['WORKGROUP', true], ['BACKUP', false]]);
+  assert.equal(st.mac, '3c:2a:f4:96:5e:a2');
+  assert.equal(arpaName('192.168.1.9'), '9.1.168.192.in-addr.arpa');
+  assert(arpaName('fe80::1').endsWith('.8.e.f.ip6.arpa'));
+  assert(isLocalAddress('192.168.1.5') && isLocalAddress('10.1.2.3') && isLocalAddress('fd00::1') && !isLocalAddress('8.8.8.8'));
+});
+
+t('Split DNS: per-network servers chosen by domain, default route and reverse lookups', async () => {
+  const { serverPlan, _setLinks } = require('../src/dns');
+  _setLinks([
+    { ifname: 'wg0', servers: ['10.9.0.1'], domains: ['corp.example'], search: ['corp.example'], defaultRoute: false },
+    { ifname: 'wg1', servers: ['10.8.0.1'], domains: ['dev.corp.example'], search: [], defaultRoute: false },
+    { ifname: 'eth0', servers: ['192.0.2.53'], domains: [], search: [], defaultRoute: true },
+  ]);
+  try {
+    const ifs = async (n, o) => (await serverPlan(n, {}, o)).map((g) => g.ifname);
+    assert.deepEqual(await ifs('a.dev.corp.example'), ['wg1', 'wg0', 'eth0']); // longest domain match first
+    assert.deepEqual(await ifs('host.corp.example'), ['wg0', 'eth0']);
+    assert.deepEqual(await ifs('www.example.org'), ['eth0']);
+    assert.deepEqual(await ifs('10.1.2.3', { ptr: true }), ['eth0', 'wg0', 'wg1']); // reverse: every network
+    assert.deepEqual((await serverPlan('host.corp.example', { dnsServers: '9.9.9.9' })).map((g) => g.source), ['config']);
+  } finally { _setLinks(null); }
+});
+
+// ---- protocol module test files ----
+const { execFileSync } = require('child_process');
+for (const f of fs.readdirSync(__dirname).filter((x) => x.endsWith('.test.js')).sort()) {
+  t(`module tests: ${f}`, () => {
+    try { execFileSync(process.execPath, [path.join(__dirname, f)], { stdio: 'pipe', timeout: 120000 }); }
+    catch (e) { throw new Error(`${f} failed:\n${String(e.stdout || '').slice(-1500)}${String(e.stderr || '').slice(-1500)}`); }
+  });
+}
+Promise.all(pending).then(() => { if (!process.exitCode) console.log(`\n${n} tests passed`); });
