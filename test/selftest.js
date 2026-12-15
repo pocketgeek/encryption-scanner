@@ -574,24 +574,26 @@ t('SNI: every name of an address is tried, and each one with its own certificate
   } finally { f.close(); }
 });
 
-t('exclusions: "!" target lines and the Exclude list, by address, subnet, range and name', () => {
+t('exclusions: the Exclude list, by address, subnet, range and name', () => {
   const ports = parsePorts('443');
   const hosts = (targets, exclude = '') => buildTargets(targets, exclude, ports).hosts.map((h) => h.host);
-  assert.deepEqual(hosts('10.0.0.0/29\n!10.0.0.3\n  ! 10.0.0.5  # printer'), ['10.0.0.1', '10.0.0.2', '10.0.0.4', '10.0.0.6']);
-  assert.deepEqual(hosts('!10.0.0.0/30\n10.0.0.0/29'), ['10.0.0.4', '10.0.0.5', '10.0.0.6'], 'an exclusion applies wherever it is written');
-  assert.deepEqual(hosts('10.0.0.1-6\n!10.0.0.2-4'), ['10.0.0.1', '10.0.0.5', '10.0.0.6']);
-  assert.deepEqual(hosts('a.example\nB.Example\n!b.example.'), ['a.example']);
-  assert.deepEqual(hosts('10.0.0.9:22\n!10.0.0.9:22'), [], 'ports on an exclusion are ignored: the whole host is excluded');
-  assert.deepEqual(hosts('# !10.0.0.1\n10.0.0.1'), ['10.0.0.1'], 'a commented-out exclusion does nothing');
-  assert.deepEqual(hosts('[2001:db8::1]\n!2001:0db8:0:0:0:0:0:1'), []);
-  assert.deepEqual(hosts('10.0.0.0/30', '10.0.0.1'), ['10.0.0.2']);
-  let r = buildTargets('10.1.2.3\n!10.0.0.0/8', '', ports); // larger than the host limit: fine for an exclusion
+  assert.deepEqual(hosts('10.0.0.0/29', '10.0.0.3\n  10.0.0.5  # printer'), ['10.0.0.1', '10.0.0.2', '10.0.0.4', '10.0.0.6']);
+  assert.deepEqual(hosts('10.0.0.0/29', '10.0.0.0/30'), ['10.0.0.4', '10.0.0.5', '10.0.0.6']);
+  assert.deepEqual(hosts('10.0.0.1-6', '10.0.0.2-4'), ['10.0.0.1', '10.0.0.5', '10.0.0.6']);
+  assert.deepEqual(hosts('a.example\nB.Example', 'b.example.'), ['a.example']);
+  assert.deepEqual(hosts('10.0.0.9:22', '10.0.0.9:22'), [], 'ports on an exclusion are ignored: the whole host is excluded');
+  assert.deepEqual(hosts('10.0.0.1', '# 10.0.0.1'), ['10.0.0.1'], 'a commented-out exclusion does nothing');
+  assert.deepEqual(hosts('[2001:db8::1]', '2001:0db8:0:0:0:0:0:1'), []);
+  let r = buildTargets('10.1.2.3', '10.0.0.0/8', ports); // larger than the host limit: fine for an exclusion
   assert.deepEqual(r.hosts, []); assert.deepEqual(r.errors, []);
   assert(r.exclusions.hasAddress('10.200.1.1')); assert(!r.exclusions.hasAddress('11.0.0.1')); assert(r.exclusions.hasAddress('::ffff:10.0.0.1'));
-  r = buildTargets('10.0.0.1\n!bad_spec', '!', ports);
-  assert.deepEqual(r.hosts.map((h) => h.host), ['10.0.0.1']); assert.equal(r.errors.length, 2); assert(/^Targets line 2/.test(r.errors[1]));
-  r = buildTargets('!Printer.Example.', '', ports);
+  r = buildTargets('10.0.0.1', 'bad_spec', ports);
+  assert.deepEqual(r.hosts.map((h) => h.host), ['10.0.0.1']); assert.equal(r.errors.length, 1);
+  r = buildTargets('', 'Printer.Example.', ports);
   assert(r.exclusions.hasName('printer.example')); assert(r.exclusions.has('PRINTER.example')); assert(!r.exclusions.has('other.example'));
+  // "!" is not target syntax: such a line is reported, and excludes nothing
+  r = buildTargets('10.0.0.1\n!10.0.0.1', '', ports);
+  assert.deepEqual(r.hosts.map((h) => h.host), ['10.0.0.1']); assert.equal(r.errors.length, 1); assert(/^Targets line 2 .*Unrecognised target/.test(r.errors[0]));
 });
 
 t('scan: excluded hosts are not connected to however they are reached; a host name\'s address is scanned too', async () => {
@@ -611,7 +613,7 @@ t('scan: excluded hosts are not connected to however they are reached; a host na
   try {
     let r = await run(`127.0.0.1:${f.port}`);
     assert.equal(r.status, 'completed'); assert.deepEqual(r.rows, [['127.0.0.1', '127.0.0.1', null, true]]); assert(r.connections > 10);
-    r = await run(`127.0.0.1:${f.port}\n!127.0.0.1`);
+    r = await run(`127.0.0.1:${f.port}`, '127.0.0.1');
     assert.deepEqual(r.rows, []); assert.equal(r.connections, 0);
     r = await run(`127.0.0.0/30:${f.port}`, '127.0.0.1');
     assert.deepEqual(r.rows, []); assert.equal(r.connections, 0);
@@ -622,11 +624,9 @@ t('scan: excluded hosts are not connected to however they are reached; a host na
       r = await run(`localhost:${f.port}`);
       assert.deepEqual(r.rows, [['localhost', '127.0.0.1', null, true], ['127.0.0.1', '127.0.0.1', 'address', true]]);
       // an excluded address is skipped although a target name resolves to it
-      r = await run(`localhost:${f.port}\n!127.0.0.1`);
+      r = await run(`localhost:${f.port}`, '127.0.0.1');
       assert.deepEqual(r.rows, []); assert.equal(r.connections, 0);
       // an excluded name takes its addresses with it
-      r = await run(`127.0.0.1:${f.port}\n!localhost`);
-      assert.deepEqual(r.rows, []); assert.equal(r.connections, 0);
       r = await run(`127.0.0.1:${f.port}`, 'localhost');
       assert.deepEqual(r.rows, []); assert.equal(r.connections, 0);
 
@@ -636,7 +636,7 @@ t('scan: excluded hosts are not connected to however they are reached; a host na
       assert.deepEqual(r.rows, [['127.0.0.1', '127.0.0.1', null, true], ['b.test', '127.0.0.1', 'name', true]]);
       assert.deepEqual(r.sni, ['localhost', 'b.test']);
       // an excluded name is not sent as a server name either
-      r = await run(`127.0.0.1:${f.port}\n!b.test`, '', ['localhost', 'b.test']);
+      r = await run(`127.0.0.1:${f.port}`, 'b.test', ['localhost', 'b.test']);
       assert.deepEqual(r.rows, [['127.0.0.1', '127.0.0.1', null, true]]); assert(!f.seen.includes('b.test'));
       // address and name both listed: the name has its row, so the address (which answers to nothing else) adds none
       r = await run(`127.0.0.1:${f.port}\nlocalhost:${f.port}`, '', ['localhost']);
@@ -646,6 +646,36 @@ t('scan: excluded hosts are not connected to however they are reached; a host na
       assert.deepEqual(r.rows, [['127.0.0.1', '127.0.0.1', null, false]]);
     }
   } finally { f.close(); }
+});
+
+t('scan: an open port is analysed while discovery is still running, one port of an address at a time', async () => {
+  const { Scan } = require('../src/scanner');
+  const A = der('leaf');
+  const f1 = await fakeTLS(); const f2 = await fakeTLS();
+  f1.fallback = A; f2.fallback = A;
+  const [lo, hi] = [f1.port, f2.port].sort((a, b) => a - b);
+  try {
+    // one probe at a time, the higher open port first, then 300 closed ports, then the lower open port
+    const closed = []; for (let p = 20001; closed.length < 300; p++) if (p !== lo && p !== hi) closed.push(p);
+    const s = new Scan('test', { ...sniCfg(), targets: `127.0.0.1:${hi},${closed.join(',')},${lo}`, udpPorts: '', portConcurrency: 1, connectTimeoutMs: 1500, readTimeoutMs: 1500 });
+    const started = []; let running = 0; let overlap = 0;
+    const analysePort = s.analysePort.bind(s);
+    s.analysePort = async (p, nm) => {
+      started.push({ port: p.port, done: s.state.discovery.done, total: s.state.discovery.total, phase: s.state.phase });
+      if (++running > 1) overlap++;
+      try { return await analysePort(p, nm); } finally { running--; }
+    };
+    const firstResult = new Promise((res) => s.once('result', () => res({ done: s.state.discovery.done, total: s.state.discovery.total })));
+    await s.run();
+    const ours = (port) => port === lo || port === hi; // some other program may listen on one of the 300
+    assert.equal(s.state.status, 'completed'); assert.equal(s.state.discovery.total, 302); assert(s.state.discovery.open >= 2);
+    assert.deepEqual(started[0], { port: hi, done: 1, total: 302, phase: 'discovery' }, 'analysis starts with the first open port, not after discovery');
+    assert.deepEqual(started.map((x) => x.port).filter(ours), [hi, lo]); assert.equal(overlap, 0, 'one port of an address at a time');
+    assert((await firstResult).done >= 1);
+    const ports = s.results.map((r) => r.port);
+    assert.deepEqual(ports.filter(ours), [lo, hi]); assert.deepEqual(ports, [...ports].sort((a, b) => a - b), 'results end up in port order');
+    assert.equal(s.state.analysis.done, s.state.analysis.total); assert.equal(s.state.phase, null);
+  } finally { f1.close(); f2.close(); }
 });
 
 // ---- protocol module test files ----

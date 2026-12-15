@@ -113,7 +113,7 @@ function expandSpec(spec, maxHosts) {
 }
 
 /**
- * Hosts that are never scanned: the Exclude list, and target lines that start with "!".
+ * Hosts that are never scanned: the lines of the Exclude list.
  * Addresses, subnets and ranges (of any size) are matched by address; host names by name.
  * A scan also adds the addresses an excluded name resolves to, so that the host is left
  * alone however it is reached: by another name, by address or through a subnet.
@@ -150,28 +150,19 @@ class Exclusions {
   has(host) { return net.isIP(String(host || '').replace(/^\[|\]$/g, '')) ? this.hasAddress(host) : this.hasName(host); }
 }
 
-/**
- * Build the endpoint list. Returns { hosts: [{host,isName,ports}], errors: [], exclusions }.
- * A target line that starts with "!" is an exclusion, like a line of the Exclude list;
- * exclusions apply wherever they are written, before or after the targets they cover.
- */
+/** Build the endpoint list. Returns { hosts: [{host,isName,ports}], errors: [], exclusions }. */
 function buildTargets(targetsText, excludeText, defaultPorts, maxHosts = 65536) {
   const errors = [];
   const exclusions = new Exclusions();
-  const exclude = (line, where) => {
+  for (const line of String(excludeText || '').split('\n')) {
     try { const t = parseTargetLine(line); if (t) exclusions.add(t.spec); }
-    catch (e) { errors.push(where ? `${where}: ${e.message}` : e.message); }
-  };
-  for (const line of String(excludeText || '').split('\n')) exclude(line);
+    catch (e) { errors.push(e.message); }
+  }
   const hosts = new Map();
   const lines = String(targetsText || '').split('\n');
-  const isExclusion = (line) => /^\s*!/.test(line);
-  const whereOf = (ln) => `Targets line ${ln + 1} ("${lines[ln].trim()}")`;
-  for (let ln = 0; ln < lines.length; ln++) if (isExclusion(lines[ln])) exclude(lines[ln].replace(/^\s*!/, ''), whereOf(ln));
   for (let ln = 0; ln < lines.length; ln++) {
     const line = lines[ln];
-    if (isExclusion(line)) continue;
-    const where = whereOf(ln);
+    const where = `Targets line ${ln + 1} ("${line.trim()}")`;
     let t;
     try { t = parseTargetLine(line); } catch (e) { errors.push(`${where}: ${e.message}`); continue; }
     if (!t) continue;

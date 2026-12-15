@@ -472,7 +472,7 @@ function setStatus(s) {
   if (!running) { stopping = false; $('#btnStop').textContent = 'Stop'; }
   $('#btnStop').disabled = !running || stopping;
   let pct = 0; let txt = '';
-  if (s && s.phase === 'discovery') { pct = (s.discovery.done / Math.max(1, s.discovery.total)) * 30; txt = `Port discovery ${s.discovery.done}/${s.discovery.total} · ${s.discovery.open} open`; }
+  if (s && s.phase === 'discovery') { pct = (s.discovery.done / Math.max(1, s.discovery.total)) * 30; txt = `Port discovery ${s.discovery.done}/${s.discovery.total} · ${s.discovery.open} open${s.analysis.total ? ` · analysed ${s.analysis.done}/${s.analysis.total}` : ''}`; }
   else if (s && s.phase === 'analysis') { pct = 30 + (s.analysis.done / Math.max(1, s.analysis.total)) * 70; txt = `Analysis ${s.analysis.done}/${s.analysis.total}`; }
   else if (s && s.finishedAt) { pct = 100; txt = `Finished ${new Date(s.finishedAt).toLocaleString()}`; }
   $('#progressBar').style.width = `${pct}%`;
