@@ -1138,6 +1138,44 @@ t('plain HTTP is recognised on any port that waits for the client, also where TL
   } finally { web.close(); greeter.close(); mute.close(); }
 });
 
+t('SMB over NetBIOS: a Windows machine that is out of sessions is asked again, so nothing is reported as unsupported for lack of a session', async () => {
+  const net = require('net');
+  const smb = require('../src/smb/smb');
+  // an SMB 3.1.1 NEGOTIATE response captured from Samba (see smb.test.js); the dialect is set per request
+  const reply311 = Buffer.from('fe534d4240000000000000000000010001000000000000000000000000000000fffe0000000000000000000000000000000000000000000000000000000000004100010011030300746573747372760000000000000000002f000000000080000000800000008000b61efb34fe8bdd01000000000000000080004a00d0000000604806062b0601050502a03e303ca00e300c060a2b06010401823702020aa32a3028a0261b246e6f745f646566696e65645f696e5f5246433431373840706c656173655f69676e6f72650000000000000100260000000000010020000100189b4e6ae852f86ce0478187f688138d272809516041face11f8f0f7370e7722000002000400000000000100020000000000080004000000000001000100', 'hex');
+  const MAX = 2; let sessions = 0; const asked = []; let refusedBusy = 0;
+  const srv = net.createServer((sock) => {
+    sock.on('error', () => {}); let up = false; let buf = Buffer.alloc(0);
+    sock.on('close', () => { if (up) sessions--; });
+    sock.on('data', (d) => {
+      buf = Buffer.concat([buf, d]); if (!smb.frameComplete(buf)) return;
+      const f = smb.unframe(buf); buf = Buffer.alloc(0);
+      if (f.type === 0x81) {
+        const raw = f.payload.subarray(1, 33); let name = '';
+        for (let i = 0; i < 30; i += 2) name += String.fromCharCode(((raw[i] - 0x41) << 4) | (raw[i + 1] - 0x41));
+        asked.push(name = name.trim());
+        if (name !== 'WINBOX') return sock.end(Buffer.from([0x83, 0, 0, 1, 0x82])); // called name not present
+        if (sessions >= MAX) { refusedBusy++; return sock.end(Buffer.from([0x83, 0, 0, 1, 0x83])); } // insufficient resources
+        up = true; sessions++; return sock.write(Buffer.from([0x82, 0, 0, 0]));
+      }
+      const p = f.payload;
+      if (p.readUInt32BE(0) !== 0xfe534d42 || p.readUInt16LE(12) !== 0) return sock.destroy(); // SMB1 is off; no session setup here
+      const dialects = Array.from({ length: p.readUInt16LE(66) }, (_, i) => p.readUInt16LE(100 + i * 2)).filter((x) => x !== 0x02ff);
+      const r = Buffer.from(reply311); r.writeUInt16LE(Math.max(...dialects), 68);
+      setTimeout(() => { if (!sock.destroyed) sock.write(smb.frame(r)); }, 20);
+    });
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const target = () => ({ host: '127.0.0.1', ip: '127.0.0.1', port: srv.address().port, netbios: true, names: ['winbox.example.net'], connectTimeout: 1500, readTimeout: 1500, connectRetries: 0 });
+  try {
+    const r = await smb.analyze(target());
+    assert(!r.error, r.error); assert(refusedBusy > 0, 'the stand-in did run out of sessions');
+    assert.deepEqual(r.protocolList, ['SMB2.0.2', 'SMB2.1', 'SMB3.0', 'SMB3.0.2', 'SMB3.1.1']);
+    assert(!(r.details.errors || []).some((x) => /insufficient resources/.test(x)), JSON.stringify(r.details.errors));
+    assert.equal(asked.filter((x) => x === '*SMBSERVER').length, 1, 'the name that worked is remembered');
+  } finally { srv.close(); }
+});
+
 t('VNC over WebSocket (the browser console of QEMU virtual machines, Unraid ports 57xx) gets the VNC analysis', async () => {
   const net = require('net'); const crypto = require('crypto');
   const vnc = require('../src/vnc/vnc');

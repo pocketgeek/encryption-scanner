@@ -392,6 +392,7 @@ function filetime(ft) {
 }
 
 // ---------------- transport ----------------
+const BUSY_WAITS = [150, 300, 600, 1200, 2400]; // ms before asking again when the machine is out of NetBIOS sessions
 async function session(target) {
   const port = target.port || 445;
   const open = async () => new IO(await connect(target.ip || target.host, port, target.connectTimeout || 5000,
@@ -399,14 +400,17 @@ async function session(target) {
   if (!(port === 139 || target.netbios)) return open();
   // Called names to try: the generic *SMBSERVER, then the machine's own names (servers that only
   // answer to their NetBIOS name refuse *SMBSERVER with "Called name not present").
-  const names = ['*SMBSERVER'];
+  // A name that was accepted before is asked first: one connection per session instead of several.
+  const names = target.netbiosName ? [target.netbiosName] : ['*SMBSERVER'];
   const addName = (n) => {
     const label = String(n || '').split('.')[0].slice(0, 15).toUpperCase();
     if (label && !/^\d+$/.test(label) && !String(n).includes(':') && !names.includes(label)) names.push(label);
   };
   addName(target.host);
   for (const n of target.names || []) addName(n);
+  if (!names.includes('*SMBSERVER')) names.push('*SMBSERVER');
   let askedNode = false;
+  let busy = 0;
   let why = '';
   for (let i = 0; i < names.length; i++) {
     const name = names[i];
@@ -414,10 +418,17 @@ async function session(target) {
     io.write(nbssSessionRequest(name));
     const r = await io.read(frameComplete);
     const f = r.reason === 'match' && unframe(r.data);
-    if (f && f.type === 0x82) { io.netbiosName = name; return io; }
+    if (f && f.type === 0x82) { io.netbiosName = target.netbiosName = name; return io; }
     io.close();
     why = !f ? `no NetBIOS session response (${r.reason})` : f.type === 0x83
       ? `negative session response: ${NBSS_ERR[f.payload[0]] || f.payload[0]}` : `NBSS response type 0x${f.type.toString(16)}`;
+    if (f && f.type === 0x83 && f.payload[0] === 0x83 && busy < BUSY_WAITS.length) {
+      // The name is right, but Windows has no session to spare (it offers few, and 445 is analysed at the
+      // same time). It passes; taken as an answer, it would read as "dialect or cipher not supported".
+      const wait = BUSY_WAITS[busy++];
+      await new Promise((resolve) => setTimeout(resolve, wait * (0.75 + Math.random() / 2)));
+      i--; continue;
+    }
     if (!f || f.type !== 0x83) break; // only a negative response is worth retrying with another name
     if (i === names.length - 1 && !askedNode) {
       // last resort: ask the machine for its NetBIOS name (node status, UDP 137)
