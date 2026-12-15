@@ -1,7 +1,8 @@
 'use strict';
 // Registry of non-TLS protocol modules. Each module exports
 //   detect(target) -> bool
-//   analyze(target, opts) -> { service, encrypted, protocolList, details, findings, tls?, error? }
+//   analyze(target, opts) -> { service, encrypted, protocolList, details, findings, tls?, error?, inconclusive? }
+//     (inconclusive: why the protocol answered but its security could not be seen; such a result gets no grade)
 // and optionally wrap(sock, target) so the TLS engine can run through the protocol
 // (SQL Server TDS, VNC VeNCrypt, OpenVPN control channel).
 // Modules are loaded lazily; a missing module is reported, never fatal.

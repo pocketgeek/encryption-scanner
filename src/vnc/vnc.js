@@ -350,6 +350,7 @@ async function analyze(target, opts = {}) {
   if (h.reason) {
     details.failureReason = h.reason;
     add('info', 'vnc', 'Server refused the connection before authentication', h.reason);
+    out.encrypted = null; out.inconclusive = `Refused before the security types were listed: ${h.reason}`; // nothing seen, so nothing to grade
     if (/too many|blacklist|failures/i.test(h.reason)) details.notes.push('Server is rate-limiting after authentication failures; retry later for the full list.');
     return out;
   }

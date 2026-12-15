@@ -330,7 +330,7 @@ class EndpointAnalyzer {
     try { r = await mod.analyze({ ...this.t, transport: 'tcp' }, modules.moduleOpts(this.cfg, { signal: this.signal })); }
     catch (e) { r = { error: e.message, findings: [], protocolList: [] }; }
     this.probes += r.probes || 4;
-    res.proto = { name, label, encrypted: r.encrypted ?? null, protocolList: r.protocolList || [], details: r.details || {}, findings: r.findings || [], tls: !!r.tls, error: r.error || null };
+    res.proto = { name, label, encrypted: r.encrypted ?? null, protocolList: r.protocolList || [], details: r.details || {}, findings: r.findings || [], tls: !!r.tls, error: r.error || null, ...(r.inconclusive && { inconclusive: r.inconclusive }) };
     if (r.error && !res.proto.protocolList.length) res.error = r.error;
     if (r.tls && typeof mod.wrap === 'function' && this.cfg.tlsThroughWrappers !== false) {
       if (name === 'mssql' && r.details?.strict) this.t.tdsStrict = true; // TDS 8.0: TLS first, no PRELOGIN
@@ -531,7 +531,8 @@ class EndpointAnalyzer {
     if (!res.encrypted && (res.plaintext || (res.proto && res.proto.protocolList.length))) {
       // Reachable without encryption (plaintext service, or a module that found no encryption)
       res.findings = sortFindings(extra);
-      res.grade = res.findings.length ? gradeFindings(res.findings) : null;
+      res.grade = res.findings.length && !res.proto?.inconclusive ? gradeFindings(res.findings) : null;
+      if (res.proto?.inconclusive) res.note = res.proto.inconclusive;
       res.protocolList = res.proto ? res.proto.protocolList : [];
       if (st.failed) res.findings.push({ severity: 'info', category: 'connectivity', title: `Unreliable connectivity: ${st.failed} of ${st.ok + st.failed} connection attempts timed out`, detail: '' });
     }
@@ -567,7 +568,7 @@ async function analyzeUDPModule(name, target, cfg, ctx = {}) {
   try { r = await mod.analyze({ ...target, transport: 'udp' }, modules.moduleOpts(cfg, ctx)); }
   catch (e) { r = { error: e.message, findings: [], protocolList: [] }; }
   a.probes += r.probes || 4;
-  res.proto = { name, label, encrypted: r.encrypted ?? null, protocolList: r.protocolList || [], details: r.details || {}, findings: r.findings || [], tls: !!r.tls, error: r.error || null };
+  res.proto = { name, label, encrypted: r.encrypted ?? null, protocolList: r.protocolList || [], details: r.details || {}, findings: r.findings || [], tls: !!r.tls, error: r.error || null, ...(r.inconclusive && { inconclusive: r.inconclusive }) };
   if (r.error && !res.proto.protocolList.length) res.error = r.error;
   // DTLS / QUIC carry their own TLS-style details; OpenVPN-UDP can run the full TLS engine
   if (r.tls && typeof mod.wrapUdp === 'function' && cfg.tlsThroughWrappers !== false) {

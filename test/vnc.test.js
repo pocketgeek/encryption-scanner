@@ -67,6 +67,8 @@ t('3.3 server-chosen type, Apple banner treated as 3.8', async () => {
 t('refusal reason is reported', async () => withServer({ reason: 'Too many security failures' }, async (tg) => {
   const r = await vnc.analyze(tg);
   assert.equal(r.details.failureReason, 'Too many security failures'); assert(!r.error);
+  assert.match(r.inconclusive, /Too many security failures$/); assert.equal(r.encrypted, null, 'not known, rather than no');
+  assert.deepEqual(r.protocolList, ['RFB 3.8']);
 }));
 
 t('Tight capabilities', async () => withServer({ types: [16], tight: { tunnels: [{ code: 0, vendor: 'TGHT', name: 'NOTUNNEL' }], auth: [{ code: 2, vendor: 'STDV', name: 'VNCAUTH_' }, { code: 129, vendor: 'TGHT', name: 'ULGNAUTH' }] } }, async (tg, srv) => {

@@ -1228,6 +1228,26 @@ t('VNC over WebSocket (the browser console of QEMU virtual machines, Unraid port
   } finally { open.close(); password.close(); web.close(); }
 });
 
+t('VNC server that refuses the scanner is not graded, and not compared with the scans around it', async () => {
+  const { EndpointAnalyzer } = require('../src/analyzer');
+  const { diffScans } = require('../src/changes');
+  const { createServer } = require('./fakes/vnc');
+  const run = async (cfg) => {
+    const srv = createServer(cfg); await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    try { return await new EndpointAnalyzer({ host: '127.0.0.1', ip: '127.0.0.1', port: srv.address().port, service: 'vnc', sni: null, hostIsName: false, names: [], connectTimeout: 1500, readTimeout: 1500, connectRetries: 0 }, { ...require('../src/store').DEFAULT_CONFIG, checkTrust: false, reverseDns: false }).run(); } finally { srv.close(); }
+  };
+  const refused = await run({ reason: 'Too many security failures' }); const normal = await run({ types: [2] });
+  assert.equal(refused.service, 'vnc'); assert.equal(refused.grade, null); assert(!refused.error);
+  assert.match(refused.note, /Too many security failures/); assert.deepEqual(refused.findings.map((f) => f.severity), ['info']);
+  assert.equal(normal.grade, 'C'); assert(!normal.proto.inconclusive);
+  const at = (r) => { const c = JSON.parse(JSON.stringify(r)); c.port = 5900; delete c.changes; return c; };
+  const diff = (a, b) => diffScans({ results: [at(a)] }, [at(b)]);
+  assert.deepEqual(diff(refused, normal), []); assert.deepEqual(diff(normal, refused), []);
+  const old = at(refused); old.grade = 'A'; delete old.proto.inconclusive; // as saved by earlier versions
+  assert.deepEqual(diff(old, normal), [], 'no "Grade dropped A -> C"');
+  assert.deepEqual(diff({ ...normal, grade: 'A', findings: [] }, normal).map((c) => c.title), ['Grade dropped A → C', ...normal.findings.filter((f) => f.severity === 'high').map((f) => `New weakness: ${f.title}`)], 'real changes are still reported');
+});
+
 // ---- protocol module test files ----
 const { execFileSync } = require('child_process');
 for (const f of fs.readdirSync(__dirname).filter((x) => x.endsWith('.test.js')).sort()) {
