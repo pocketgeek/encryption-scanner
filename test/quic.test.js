@@ -187,9 +187,9 @@ t('a server that never answers or refuses the handshake is inconclusive; one Ser
   const note = (r) => r.findings.find((f) => /^QUIC not analysed/.test(f.title));
   const silent = await run('silent');
   assert.equal(silent.encrypted, true); assert.deepEqual(silent.protocolList, ['QUICv1', 'draft-29']);
-  assert.equal(silent.inconclusive, 'No answer to the QUIC handshake'); assert.match(note(silent).detail, /firewall or VPN/);
+  assert.equal(silent.inconclusive, 'No answer to the QUIC handshake'); assert.match(note(silent).detail, /too small an MTU .*firewall filters QUIC/);
   const refused = await run('refuse');
-  assert.match(refused.inconclusive, /refused the QUIC handshake: .*handshake_failure/); assert.doesNotMatch(note(refused).detail, /firewall/);
+  assert.match(refused.inconclusive, /refused the QUIC handshake: .*handshake_failure/); assert.doesNotMatch(note(refused).detail, /MTU|firewall/);
   const drafts = await run('silent', [0xff00001d]);
   assert.equal(drafts.inconclusive, 'No handshake tried: the server offers only draft-29');
   const hello = await run('hello');

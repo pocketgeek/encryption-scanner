@@ -1,6 +1,6 @@
 'use strict';
 // Loopback QUIC server for tests. Answers unknown versions with Version Negotiation; `mode` says what a
-// QUIC v1 Initial gets: 'silent' (nothing, as when a firewall filters QUIC), 'refuse' (CONNECTION_CLOSE
+// QUIC v1 Initial gets: 'silent' (nothing, as when a tunnel's MTU is too small or a firewall filters QUIC), 'refuse' (CONNECTION_CLOSE
 // with the TLS alert handshake_failure) or 'hello' (the ServerHello of RFC 9001 A.3, nothing after it).
 const dgram = require('dgram');
 const q = require('../../src/quic/quic');

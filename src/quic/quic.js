@@ -737,7 +737,7 @@ async function analyze(target, opts = {}) {
     out.findings = buildFindings(details, out.protocolList, host);
     if (out.inconclusive) {
       out.findings.push({ severity: 'info', category: 'protocol', title: 'QUIC not analysed: no handshake succeeded', detail: `${out.inconclusive}. Its ciphers, key exchange and certificate are not known.${
-        main && !main.close ? ' The server does answer other QUIC packets, so a firewall or VPN on the way may be filtering QUIC connections; try from another network.' : ''}` });
+        main && !main.close ? ' The server does answer small QUIC packets, so the handshake is probably lost on the way: either a VPN or tunnel has too small an MTU (handshake packets are at least 1228 bytes over IPv4 and 1248 over IPv6, and may not be fragmented), or a firewall filters QUIC. Check the MTU at both ends of the tunnel, or try from another network.' : ''}` });
     }
     if (main && !main.sh && !vn.versions) out.error = main.error || (main.close ? `connection closed: ${main.close.tlsAlert || main.close.error}` : 'handshake failed');
   } catch (e) { out.error = e.message; }
