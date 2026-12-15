@@ -144,6 +144,8 @@ function wrap(text, font, size, maxW, measure = (t, f, sz) => textWidth(winAnsi(
   return lines;
 }
 
+const TAG_SIZE = 6; // font size of a tag (small label) in a table cell
+
 class Doc {
   constructor({ width = 595.28, height = 841.89, margin = 40, footer = null, embedFonts = true } = {}) {
     this.W = width; this.H = height; this.M = margin; this.footer = footer;
@@ -297,9 +299,13 @@ class Doc {
   /**
    * Table with wrapping cells, header repeated on each page.
    * columns: [{ title, width (fraction or points), font? }]
-   * rows: arrays of cells; a cell is a string or { text, font, color, badge: bgColor, bar: 0..1, lines: [cells] }
+   * rows: arrays of cells; a cell is a string or { text, font, color, badge: bgColor, bar: 0..1, lines: [cells] }.
+   * tag: { text, bg, width } puts a small label in front of a text line; the text, wrapped lines
+   * included, starts `width` further right, so tagged lines of one cell line up.
+   * heading: a section heading for the table. It is kept with the column titles and the first
+   * row, so none of them is left alone at the foot of a page.
    */
-  table(columns, rows, { size = 8, headerBg = '#eeeeee', zebra = false } = {}) {
+  table(columns, rows, { size = 8, headerBg = '#eeeeee', zebra = false, heading = null } = {}) {
     const total = this.contentWidth;
     const fixed = columns.reduce((s, c) => s + (c.width > 1 ? c.width : 0), 0);
     const frac = columns.reduce((s, c) => s + (c.width <= 1 ? c.width : 0), 0) || 1;
@@ -320,15 +326,20 @@ class Doc {
         if (o.badge) { out.push({ ...o, badgeLine: true }); continue; }
         const font = o.font || columns[i].font || 'F1';
         const sz = o.size || size;
-        for (const l of this.wrapText(o.text ?? '', font, sz, widths[i] - 2 * pad - (o.bar != null ? 56 : 0))) out.push({ text: l, font, color: o.color, size: sz, bar: o.bar });
+        const indent = o.tag ? o.tag.width : 0;
+        this.wrapText(o.text ?? '', font, sz, widths[i] - 2 * pad - indent - (o.bar != null ? 56 : 0))
+          .forEach((l, n) => out.push({ text: l, font, color: o.color, size: sz, bar: o.bar, indent, tag: n ? null : o.tag }));
       }
       return out.length ? out : [{ text: '' }];
     };
-    this.need(lh * 3 + 2 * pad);
+    const laidOut = rows.map((row) => row.map(cellLines));
+    const rowHeight = (cells) => Math.max(...cells.map((ls) => ls.length)) * lh + 2 * pad;
+    // room for the heading (as heading() takes it), the column titles and the first row, or at least three lines
+    this.need((heading ? 30 : 0) + lh + 2 * pad + Math.max(laidOut.length ? rowHeight(laidOut[0]) : 0, lh * 2));
+    if (heading) this.heading(heading);
     header();
-    rows.forEach((row, ri) => {
-      const cells = row.map(cellLines);
-      const h = Math.max(...cells.map((ls) => ls.length)) * lh + 2 * pad;
+    laidOut.forEach((cells, ri) => {
+      const h = rowHeight(cells);
       if (this.need(h)) header();
       if (zebra && ri % 2) this.rect(this.M, this.y, total, h, '#fafafa');
       let x = this.M;
@@ -342,7 +353,11 @@ class Doc {
             this.rect(tx, yy + 1.5, Math.max(0.5, 50 * Math.min(1, l.bar)), size - 2, '#3a6ea5');
             tx += 56;
           }
-          this.text(l.text, tx, yy, { font: l.font, size: l.size, color: l.color || '#1a1a1a' });
+          if (l.tag) {
+            this.rect(tx, yy - 0.3, this.measure(l.tag.text, 'F2', TAG_SIZE) + 6, TAG_SIZE + 2.2, l.tag.bg || '#777777');
+            this.text(l.tag.text, tx + 3, yy + 1.3, { font: 'F2', size: TAG_SIZE, color: '#ffffff' });
+          }
+          this.text(l.text, tx + (l.indent || 0), yy, { font: l.font, size: l.size, color: l.color || '#1a1a1a' });
         });
         x += widths[i];
       });
@@ -426,4 +441,4 @@ class Doc {
   }
 }
 
-module.exports = { Doc, wrap, textWidth, winAnsi };
+module.exports = { Doc, wrap, textWidth, winAnsi, TAG_SIZE };

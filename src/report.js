@@ -1,7 +1,7 @@
 'use strict';
 // PDF report of one scan, honouring the dashboard's filters. Rendered by src/pdf.js
 // (pure JS, no browser or external tools).
-const { Doc } = require('./pdf');
+const { Doc, TAG_SIZE } = require('./pdf');
 
 const SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
 const SEV_COLOR = { critical: '#b3261e', high: '#b4520e', medium: '#9a7400', low: '#6b6b6b', info: '#6b6b6b' };
@@ -35,6 +35,24 @@ function changeEndpointCell(c, results) {
   const name = r ? displayName(r) : host;
   const addr = `${ip}:${port}${udp ? '/udp' : ''}`;
   return name && name !== ip ? { lines: [{ text: name }, { text: addr, color: '#666666', size: 7 }] } : addr;
+}
+
+/** A finding the report lists. Informational notes are left out, except those that say what an unencrypted port is. */
+const reported = (x) => x.severity !== 'info' || x.category === 'plaintext';
+
+/**
+ * Every finding of these results, [{ title, severity, endpoints }]: one entry per finding, with
+ * the worst severity it has anywhere and the number of times it occurs, most severe first and
+ * then most frequent. Titles that differ only in a parenthesised number count as one finding.
+ */
+function findingSummary(results) {
+  const fc = new Map();
+  for (const r of results) for (const x of r.findings || []) {
+    if (!reported(x)) continue;
+    const k = x.title.replace(/\(.*?\d+.*?\)/, '').replace(/chain #\d+/, 'chain').trim();
+    const c = fc.get(k) || { n: 0, sev: x.severity }; c.n++; if (SEV_RANK[x.severity] > SEV_RANK[c.sev]) c.sev = x.severity; fc.set(k, c);
+  }
+  return [...fc].sort((a, b) => SEV_RANK[b[1].sev] - SEV_RANK[a[1].sev] || b[1].n - a[1].n).map(([title, { n, sev }]) => ({ title, severity: sev, endpoints: n }));
 }
 
 function applyFilters(results, f = {}) {
@@ -105,60 +123,52 @@ function reportPDF(scan, opts = {}) {
   });
   doc.y += 54;
 
-  // ---- protocols, grades, top findings ----
+  // ---- protocols, grades, findings ----
   const protos = new Map();
   for (const r of rs) for (const p of r.protocolList || []) protos.set(p, (protos.get(p) || 0) + 1);
   const pmax = Math.max(1, rs.length);
-  doc.heading('Protocol support');
   doc.table([{ title: 'Protocol', width: 0.35 }, { title: 'Endpoints', width: 0.65 }],
     [...protos].sort((a, b) => b[1] - a[1]).map(([p, n]) => [p, { text: String(n), bar: n / pmax }])
       .concat(plain.length ? [[{ text: 'No encryption', color: SEV_COLOR.critical, font: 'F2' }, { text: String(plain.length), bar: plain.length / pmax }]] : [])
-      .concat(protos.size || plain.length ? [] : [['none', '']]));
+      .concat(protos.size || plain.length ? [] : [['none', '']]), { heading: 'Protocol support' });
 
   const grades = GRADE_ORDER.map((g) => [g, rs.filter((r) => r.grade === g).length]).filter(([, n]) => n);
   const ungraded = rs.filter((r) => !GRADE_ORDER.includes(r.grade)).length;
   const gmax = Math.max(1, rs.length);
-  doc.heading('Grades');
   doc.table([{ title: 'Grade', width: 0.35 }, { title: 'Endpoints', width: 0.65 }], grades.map(([g, n]) => [gradeCell(g), { text: String(n), bar: n / gmax }])
     .concat(ungraded ? [[{ text: 'Not graded', color: '#666666' }, { text: String(ungraded), bar: ungraded / gmax }]] : [])
-    .concat(grades.length || ungraded ? [] : [['none', '']]));
+    .concat(grades.length || ungraded ? [] : [['none', '']]), { heading: 'Grades' });
 
-  const fc = new Map();
-  for (const r of rs) for (const x of r.findings || []) {
-    if (x.severity === 'info') continue;
-    const k = x.title.replace(/\(.*?\d+.*?\)/, '').replace(/chain #\d+/, 'chain').trim();
-    const c = fc.get(k) || { n: 0, sev: x.severity }; c.n++; if (SEV_RANK[x.severity] > SEV_RANK[c.sev]) c.sev = x.severity; fc.set(k, c);
-  }
-  const top = [...fc].sort((a, b) => SEV_RANK[b[1].sev] - SEV_RANK[a[1].sev] || b[1].n - a[1].n).slice(0, 20);
-  if (top.length) {
-    doc.heading('Most common findings');
-    doc.table([{ title: 'Severity', width: 70 }, { title: 'Finding', width: 1 }, { title: 'Endpoints', width: 55 }], top.map(([t, { n, sev }]) => [sevCell(sev), t, String(n)]));
+  const findings = findingSummary(rs);
+  if (findings.length) {
+    doc.table([{ title: 'Severity', width: 70 }, { title: 'Finding', width: 1 }, { title: 'Endpoints', width: 55 }], findings.map((x) => [sevCell(x.severity), x.title, String(x.endpoints)]), { heading: 'All findings' });
   }
 
   const changes = (scan.changes || []).filter((c) => c.severity !== 'info' || /New endpoint|no longer/.test(c.title));
   if (changes.length) {
-    doc.heading('Changes since previous scan');
     doc.table([{ title: 'Severity', width: 70 }, { title: 'Endpoint', width: 0.3 }, { title: 'Change', width: 0.7 }],
-      changes.map((c) => [sevCell(c.severity), changeEndpointCell(c, all), { lines: [{ text: c.title }, ...(c.detail ? [{ text: c.detail, color: '#555555', size: 7 }] : [])] }]));
+      changes.map((c) => [sevCell(c.severity), changeEndpointCell(c, all), { lines: [{ text: c.title }, ...(c.detail ? [{ text: c.detail, color: '#555555', size: 7 }] : [])] }]), { heading: 'Changes since previous scan' });
   }
 
   // ---- endpoint summary ----
-  doc.heading('Endpoints');
-  doc.table([{ title: 'Host / IP', width: 0.24 }, { title: 'Port', width: 54 }, { title: 'Service', width: 0.12 }, { title: 'Grade', width: 40 },
-    { title: 'Protocols', width: 0.24 }, { title: 'Certificate', width: 0.2 }, { title: 'Findings', width: 0.2 }],
+  const tagWidth = doc.measure('CRITICAL', 'F2', TAG_SIZE) + 10; // every finding starts at the same place, after the widest severity
+  // widths in points, sized for what the columns usually hold ("22443/udp", "no encryption", "2027-02-22 · trusted"); the findings get the rest
+  doc.table([{ title: 'Host / IP', width: 92 }, { title: 'Port', width: 50 }, { title: 'Service', width: 46 }, { title: 'Grade', width: 34 },
+    { title: 'Protocols', width: 69 }, { title: 'Certificate', width: 79 }, { title: 'Findings', width: 1 }],
   rs.map((r) => {
     const leaf = r.cert?.chain?.[0];
-    const c = {}; for (const x of r.findings || []) c[x.severity] = (c[x.severity] || 0) + 1;
-    const counts = ['critical', 'high', 'medium'].filter((s) => c[s]).map((s) => ({ text: `${c[s]} ${s}`, color: SEV_COLOR[s], font: 'F2' }));
+    // every finding by name, with its severity in front, most severe first
+    const found = (r.findings || []).filter(reported).sort((a, b) => SEV_RANK[b.severity] - SEV_RANK[a.severity])
+      .map((x) => ({ text: x.title, size: 7.5, tag: { text: x.severity.toUpperCase(), bg: SEV_COLOR[x.severity] || '#777777', width: tagWidth } }));
     return [
       { lines: [{ text: displayName(r) }, ...altNames(r).map((n) => ({ text: n, color: '#666666', size: 7 }))] },
       portLabel(r), r.service || '',
       isEnc(r) || r.grade ? gradeCell(r.grade) : r.error ? { text: 'error', color: SEV_COLOR.critical } : '-',
       { lines: [...((r.protocolList || []).length ? [{ text: r.protocolList.join(', ') }] : []), ...(!isEnc(r) && r.plaintext ? [r.http?.redirectsToHttps ? { text: 'redirects to HTTPS', color: '#555555' } : { text: 'no encryption', color: SEV_COLOR.critical, font: 'F2' }] : [])] },
       leaf ? { lines: [{ text: leaf.subject?.CN || leaf.subject?.text || '' }, { text: `${String(leaf.notAfter || '').slice(0, 10)} · ${r.cert.trust?.status || ''}`, color: '#666666', size: 7 }] } : '',
-      counts.length ? { lines: counts } : r.error ? { text: r.error, color: '#666666', size: 7 } : '-',
+      found.length ? { lines: found } : r.error ? { text: r.error, color: '#666666', size: 7 } : '-',
     ];
-  }), { zebra: true });
+  }), { zebra: true, heading: 'Endpoints' });
 
   // ---- endpoint details ----
   doc.newPage();
@@ -172,7 +182,7 @@ function reportPDF(scan, opts = {}) {
     doc.text([...altNames(r), r.service, (r.protocolList || []).join(', ')].filter(Boolean).join(' · '), x, doc.y + 1.5, { size: 8, color: '#555555' });
     doc.y += 16;
     if (r.error) doc.paragraph(`Error: ${r.error}`, { color: SEV_COLOR.critical, indent: 8 });
-    const fs_ = (r.findings || []).filter((y) => y.severity !== 'info' || y.category === 'plaintext');
+    const fs_ = (r.findings || []).filter(reported);
     if (fs_.length) {
       doc.table([{ title: 'Severity', width: 70 }, { title: 'Finding', width: 1 }],
         fs_.map((y) => [sevCell(y.severity), { lines: [{ text: y.title, font: 'F2' }, ...(y.detail ? [{ text: y.detail, color: '#555555', size: 7.5 }] : [])] }]));
@@ -201,4 +211,4 @@ function reportPDF(scan, opts = {}) {
   return doc.toBuffer({ title: `Encryption Scanner report ${scan.id}`, author: 'Encryption Scanner' });
 }
 
-module.exports = { reportPDF, applyFilters };
+module.exports = { reportPDF, applyFilters, findingSummary };

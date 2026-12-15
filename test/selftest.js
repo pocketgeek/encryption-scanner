@@ -238,6 +238,44 @@ t('PDF writer: valid structure, xref offsets, wrapping, multi-page report', () =
   assert(r.toString('latin1').startsWith('%PDF-'));
 });
 
+t('PDF report: the findings list is complete, and table cells can carry a severity tag', () => {
+  const { Doc } = require('../src/pdf');
+  const { reportPDF, findingSummary } = require('../src/report');
+  const f = (severity, title, category = 'cipher') => ({ severity, category, title, detail: '' });
+  const rows = [];
+  // 30 different low findings on one endpoint: more than the 20 the list used to stop at
+  rows.push({ host: 'a', port: 443, encrypted: true, grade: 'A-', findings: Array.from({ length: 30 }, (_, i) => f('low', `Finding number ${i + 1}`)) });
+  rows.push({ host: 'b', port: 443, encrypted: true, grade: 'F', findings: [f('critical', 'SSL 3.0 supported'), f('medium', 'Weak DH (1024 bits)'), f('info', 'Server software'), f('low', 'Finding number 1')] });
+  rows.push({ host: 'c', port: 443, encrypted: true, grade: 'B', findings: [f('high', 'Weak DH (768 bits)'), f('medium', 'Certificate expired (chain #2)', 'certificate')] });
+  rows.push({ host: 'd', port: 80, encrypted: false, plaintext: true, grade: 'A', findings: [f('info', 'HTTP redirects to HTTPS', 'plaintext')] });
+  const list = findingSummary(rows);
+  assert.equal(list.length, 34, 'every finding, not the most common 20');
+  assert.deepEqual(list.slice(0, 3), [{ title: 'SSL 3.0 supported', severity: 'critical', endpoints: 1 }, { title: 'Weak DH', severity: 'high', endpoints: 2 },
+    { title: 'Certificate expired', severity: 'medium', endpoints: 1 }], 'most severe first; one line per finding, at its worst severity');
+  assert.deepEqual(list[3], { title: 'Finding number 1', severity: 'low', endpoints: 2 }, 'then the most frequent');
+  assert.deepEqual(list[list.length - 1], { title: 'HTTP redirects to HTTPS', severity: 'info', endpoints: 1 }, 'a note on an unencrypted port is listed');
+  assert(!list.some((x) => x.title === 'Server software'), 'other informational notes are not');
+  // the report with the long list, and with an endpoint row of 30 tagged findings, is still a valid multi-page PDF
+  const pdf = reportPDF({ id: 't', status: 'completed', results: rows }, { filters: {} }).toString('latin1');
+  assert(pdf.startsWith('%PDF-') && pdf.trimEnd().endsWith('%%EOF')); assert(Number(pdf.match(/\/Type \/Pages .*\/Count (\d+)/)[1]) >= 2);
+  // a tagged line wraps in the room the tag leaves, and only its first line carries the tag
+  const d = new Doc();
+  const before = d.ops.length; const y0 = d.y;
+  d.table([{ title: 'Findings', width: 150 }], [[{ lines: [{ text: 'a finding with a title long enough that it has to wrap onto further lines', tag: { text: 'CRITICAL', bg: '#b3261e', width: 60 } }, { text: 'short', tag: { text: 'LOW', bg: '#6b6b6b', width: 60 } }] }]]);
+  const plain = new Doc(); const p0 = plain.y;
+  plain.table([{ title: 'Findings', width: 150 }], [[{ lines: [{ text: 'a finding with a title long enough that it has to wrap onto further lines' }, { text: 'short' }] }]]);
+  assert(d.y - y0 > plain.y - p0, 'less room for the text, so more lines');
+  assert(d.ops.length - before > plain.ops.length, 'the tags are drawn');
+  // a table's heading stays with its column titles and first row: near the foot of a page all three move on together
+  const tall = [[{ lines: Array.from({ length: 12 }, (_, i) => ({ text: `line ${i}` })) }]];
+  const k = new Doc(); k.y = k.bottom - 100; // room for the heading and the titles, not for the 12-line row
+  k.table([{ title: 'T', width: 1 }], tall, { heading: 'Kept together' });
+  assert.equal(k.pages.length, 2); assert.equal(k.pages[0].length, 0, 'nothing is left behind on the first page');
+  const fits = new Doc(); fits.y = fits.bottom - 250;
+  fits.table([{ title: 'T', width: 1 }], tall, { heading: 'Fits' });
+  assert.equal(fits.pages.length, 1, 'no page break when it all fits');
+});
+
 t('PDF fonts: embedded subset TrueType with ToUnicode; bidi and OpenType shaping; standard-font fallback', () => {
   const { Doc } = require('../src/pdf');
   const { TrueTypeFont, loadFont } = require('../src/ttf');
