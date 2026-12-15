@@ -54,6 +54,9 @@ const sshAlgs = (r) => r.ssh?.algorithms ? Object.values(r.ssh.algorithms).flat(
 const STRENGTH = { insecure: ['critical', '✖', 'insecure'], weak: ['serious', '▲', 'weak'], acceptable: ['warning', '●', 'ok'], strong: ['good', '✔', 'strong'] };
 const SEV = { critical: ['critical', '✖'], high: ['serious', '▲'], medium: ['warning', '●'], low: ['neutral', '○'], info: ['neutral', 'i'] };
 const GRADE_ORDER = ['A+', 'A', 'A-', 'B', 'C', 'F', '?'];
+const NOT_GRADED = '__none'; // grade filter value: endpoints without a grade
+/** The service a row is listed under. Rows saved without one count as unknown. */
+const serviceOf = (r) => r.service || 'unknown';
 const SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
 
 const badge = (kind, icon, label, title = '') => `<span class="badge b-${kind}" title="${esc(title)}">${icon} ${esc(label)}</span>`;
@@ -111,7 +114,7 @@ function changeEndpoint(c) {
 
 /** " (http, telnet, …)": the unencrypted services found, most common first. */
 function plainServices(rs) {
-  const n = new Map(); for (const r of rs) if (r.service) n.set(r.service, (n.get(r.service) || 0) + 1);
+  const n = new Map(); for (const r of rs) if (r.service && r.service !== 'unknown') n.set(r.service, (n.get(r.service) || 0) + 1);
   const top = [...n].sort((x, y) => y[1] - x[1]).map(([s]) => s);
   return top.length ? ` (${top.slice(0, 3).join(', ')}${top.length > 3 ? ', …' : ''})` : '';
 }
@@ -210,13 +213,14 @@ function sortVal(r, k) {
 }
 function renderTable() {
   const q = $('#fSearch').value.trim().toLowerCase();
-  const fg = $('#fGrade').value; const fp = $('#fProto').value;
+  const fg = $('#fGrade').value; const fp = $('#fProto').value; const fs = $('#fService').value;
   const onlyIssues = $('#fIssues').checked; const nonTls = $('#fNonTls').checked; const noPq = $('#fNoPq').checked;
   let rows = state.results.filter((r) => {
     if (isPlain(r) && !nonTls) return false;
     if (noPq && !(pqOf(r) === false || isPlain(r))) return false;
-    if (fg && r.grade !== fg) return false;
+    if (fg && (fg === NOT_GRADED ? GRADE_ORDER.includes(r.grade) : r.grade !== fg)) return false;
     if (fp && !hasProto(r, fp)) return false;
+    if (fs && serviceOf(r) !== fs) return false;
     if (onlyIssues && worstSev(r) < 3) return false;
     if (q) {
       const hay = [r.host, r.ip, ...(r.ptr || []), r.port, r.service, r.grade, r.error, r.banner, leafOf(r)?.subject?.text,
@@ -250,7 +254,7 @@ function renderTable() {
       })()}</td>
       <td class="mono">${esc(r.ip || '')}</td>
       <td class="num">${esc(portLabel(r))}</td>
-      <td>${esc(r.service || '')}</td>
+      <td>${serviceOf(r) === 'unknown' ? '<span class="muted" title="The port is open, but the scanner did not recognise what answers on it">unknown</span>' : esc(r.service)}</td>
       <td>${r.error && !isEnc(r) ? badge('serious', '▲', 'error', r.error) : r.grade ? gradeEl(r.grade) : '<span class="muted">—</span>'}</td>
       <td>${isEnc(r) ? (r.protocolList || []).map(protoBadge).join('') : r.error ? '' : r.http?.redirectsToHttps ? badge('neutral', '→', 'no encryption, redirects to HTTPS') : badge('critical', '✖', 'no encryption')}</td>
       <td>${(() => { const v = pqOf(r); return v === true ? badge('good', '✔', 'PQ') : v === false ? badge('warning', '●', 'classical') : isPlain(r) ? badge('neutral', '', 'N/A', 'not encrypted: no key exchange to rate') : '<span class="muted" title="key exchange not determined">—</span>'; })()}</td>
@@ -273,16 +277,27 @@ $$('#resultsTable th[data-sort]').forEach((th) => th.addEventListener('click', (
   state.sort = { key: k, asc: state.sort.key === k ? !state.sort.asc : k === 'host' || k === 'port' };
   renderTable();
 }));
-['#fSearch', '#fGrade', '#fProto', '#fIssues', '#fNonTls', '#fNoPq'].forEach((s) => $(s).addEventListener('input', () => { renderTable(); updateExportLinks(); }));
-$('#fGrade').innerHTML += GRADE_ORDER.map((g) => `<option>${g}</option>`).join('');
+['#fSearch', '#fGrade', '#fProto', '#fService', '#fIssues', '#fNonTls', '#fNoPq'].forEach((s) => $(s).addEventListener('input', () => { renderTable(); updateExportLinks(); }));
+$('#fGrade').innerHTML += GRADE_ORDER.map((g) => `<option>${g}</option>`).join('') + `<option value="${NOT_GRADED}">Not graded</option>`;
 function fillProtoFilter() {
   const cur = $('#fProto').value;
   $('#fProto').innerHTML = '<option value="">Any protocol</option>' + `<option value="${NO_ENC}">No encryption</option>` + allProtos().map((p) => `<option value="${esc(p)}">${esc(PROTO_LABEL[p] || p)} supported</option>`).join('');
   $('#fProto').value = cur;
 }
 fillProtoFilter();
+/** The services of the scan on screen, by name, with "unknown" last. */
+function fillServiceFilter() {
+  const sel = $('#fService'); const cur = sel.value;
+  const names = [...new Set(state.results.map(serviceOf))].sort((a, b) => (a === 'unknown') - (b === 'unknown') || a.localeCompare(b));
+  if (cur && !names.includes(cur)) names.push(cur); // the chosen one stays, also when this scan has none (yet)
+  const key = names.join('\n');
+  if (sel.dataset.names === key) return; // unchanged: leave the list alone, it may be open
+  sel.dataset.names = key;
+  sel.innerHTML = '<option value="">Any service</option>' + names.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+  sel.value = cur;
+}
 
-function renderAll() { fillProtoFilter(); renderSummary(); renderTable(); updateExportLinks(); fillMissingNames(); }
+function renderAll() { fillProtoFilter(); fillServiceFilter(); renderSummary(); renderTable(); updateExportLinks(); fillMissingNames(); }
 
 /** Finished scans from before name lookups (or with them pending): look the names up once and save them with the scan. */
 const namesTried = new Set();
@@ -301,7 +316,7 @@ function updateExportLinks() {
   const id = state.viewingId || state.scan?.id;
   $('#exportCsv').href = id ? `/api/scans/${id}.csv` : '#';
   $('#exportJson').href = id ? `/api/scans/${id}.json` : '#';
-  const fq = new URLSearchParams({ q: $('#fSearch').value.trim(), grade: $('#fGrade').value, proto: $('#fProto').value,
+  const fq = new URLSearchParams({ q: $('#fSearch').value.trim(), grade: $('#fGrade').value, proto: $('#fProto').value, service: $('#fService').value,
     issues: $('#fIssues').checked ? '1' : '', nontls: $('#fNonTls').checked ? '' : '0', nopq: $('#fNoPq').checked ? '1' : '' });
   for (const [k, v] of [...fq]) if (!v) fq.delete(k);
   $('#exportPdf').href = id ? `/api/scans/${id}.pdf${fq.toString() ? `?${fq}` : ''}` : '#';

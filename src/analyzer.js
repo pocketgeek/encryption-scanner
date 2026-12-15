@@ -490,6 +490,11 @@ class EndpointAnalyzer {
     res.connectStats = { ok: st.ok, failed: st.failed };
     res.durationMs = Date.now() - started;
     res.encrypted = !!(res.tls || res.ssh || res.ike || res.proto?.encrypted || (res.rdp && (res.rdp.tls || res.rdp.negotiation?.RDP?.supported)));
+    // Nothing on the port was recognised: a service name would only be a guess from the port
+    // number (or a hint), and misleads next to a missing grade. UDP ports are only listed
+    // when their protocol answered, so those keep their name.
+    const recognised = res.encrypted || res.plaintext || (res.proto && res.proto.protocolList.length) || (res.rdp && Object.keys(res.rdp.negotiation || {}).length);
+    if (!recognised && res.transport !== 'udp') res.service = 'unknown';
     const extra = [];
     if (res.proto) extra.push(...res.proto.findings);
     if (res.http) extra.push(...(res.tls ? plain.hstsFindings(res.http) : plain.httpFindings(res.http)));

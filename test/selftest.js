@@ -657,7 +657,7 @@ t('scan: an open port is analysed while discovery is still running, one port of 
   try {
     // one probe at a time, the higher open port first, then 300 closed ports, then the lower open port
     const closed = []; for (let p = 20001; closed.length < 300; p++) if (p !== lo && p !== hi) closed.push(p);
-    const s = new Scan('test', { ...sniCfg(), targets: `127.0.0.1:${hi},${closed.join(',')},${lo}`, udpPorts: '', portConcurrency: 1, connectTimeoutMs: 1500, readTimeoutMs: 1500 });
+    const s = new Scan('test', { ...sniCfg(), targets: `127.0.0.1:${hi},${closed.join(',')},${lo}`, udpPorts: '', portConcurrency: 1, portsPerHost: 1, connectTimeoutMs: 1500, readTimeoutMs: 1500 });
     const started = []; let running = 0; let overlap = 0;
     const analysePort = s.analysePort.bind(s);
     s.analysePort = async (p, nm) => {
@@ -676,6 +676,88 @@ t('scan: an open port is analysed while discovery is still running, one port of 
     assert.deepEqual(ports.filter(ours), [lo, hi]); assert.deepEqual(ports, [...ports].sort((a, b) => a - b), 'results end up in port order');
     assert.equal(s.state.analysis.done, s.state.analysis.total); assert.equal(s.state.phase, null);
   } finally { f1.close(); f2.close(); }
+});
+
+t('scan: open ports of one address are analysed at the same time, up to "ports analysed in parallel per host"', async () => {
+  const { Scan } = require('../src/scanner');
+  const { sanitize, DEFAULT_CONFIG } = require('../src/store');
+  assert.equal(DEFAULT_CONFIG.portsPerHost, 4);
+  assert.equal(sanitize({}).portsPerHost, 4, 'a configuration saved before the setting existed gets the default');
+  assert.equal(sanitize({ portsPerHost: 0 }).portsPerHost, 1); assert.equal(sanitize({ portsPerHost: 1000 }).portsPerHost, 64);
+  const A = der('leaf');
+  const fakes = []; for (let i = 0; i < 5; i++) { const f = await fakeTLS(); f.fallback = A; fakes.push(f); }
+  const ports = fakes.map((f) => f.port).sort((a, b) => a - b);
+  const run = async (portsPerHost) => {
+    const s = new Scan('test', { ...sniCfg(), targets: `127.0.0.1:${ports.join(',')}`, udpPorts: '', portsPerHost, connectTimeoutMs: 1500, readTimeoutMs: 1500 });
+    let running = 0; let most = 0;
+    const analysePort = s.analysePort.bind(s);
+    s.analysePort = async (p, nm) => {
+      most = Math.max(most, ++running);
+      // long enough for every other open port to have been found
+      try { await new Promise((r) => setTimeout(r, 100)); return await analysePort(p, nm); } finally { running--; }
+    };
+    await s.run();
+    assert.equal(s.state.status, 'completed'); assert.equal(running, 0);
+    assert.deepEqual(s.results.map((r) => r.port), ports); assert(s.results.every((r) => r.tls && !r.error));
+    assert.equal(s.state.analysis.done, 5); assert.equal(s.state.analysis.total, 5);
+    return most;
+  };
+  try {
+    assert.equal(await run(1), 1, 'one at a time');
+    assert.equal(await run(3), 3, 'three at a time, the rest as those finish');
+    assert.equal(await run(8), 5, 'all five at once');
+  } finally { for (const f of fakes) f.close(); }
+});
+
+t('filters: "Not graded" selects the endpoints that have no grade', () => {
+  const { applyFilters } = require('../src/report');
+  const rows = [{ host: 'a', port: 443, encrypted: true, grade: 'A' }, { host: 'b', port: 443, encrypted: true, grade: '?' },
+    { host: 'c', port: 80, encrypted: false, grade: 'A' }, { host: 'd', port: 8080, encrypted: false, grade: null },
+    { host: 'e', port: 23, encrypted: false }, { host: 'f', port: 443, encrypted: false, error: 'timed out', grade: null }];
+  const hosts = (f) => applyFilters(rows, f).map((r) => r.host).join('');
+  assert.equal(hosts({}), 'abcdef'); assert.equal(hosts({ grade: '' }), 'abcdef');
+  assert.equal(hosts({ grade: '__none' }), 'def');
+  assert.equal(hosts({ grade: 'A' }), 'ac'); assert.equal(hosts({ grade: '?' }), 'b', '"?" (encrypted, but not enough seen to grade) stays its own choice');
+  assert.equal(hosts({ grade: '__none', nontls: '0' }), 'f', 'combines with the other filters');
+});
+
+t('filters: by service; rows without a service count as "unknown"', () => {
+  const { applyFilters } = require('../src/report');
+  const rows = [{ host: 'a', port: 443, encrypted: true, grade: 'A', service: 'https' }, { host: 'b', port: 22, encrypted: true, grade: 'A', service: 'ssh' },
+    { host: 'c', port: 8443, encrypted: true, grade: 'B', service: 'https' }, { host: 'd', port: 9200, encrypted: false, grade: null, service: 'unknown' },
+    { host: 'e', port: 9, encrypted: false, grade: null, service: null, error: 'connection failed' }];
+  const hosts = (f) => applyFilters(rows, f).map((r) => r.host).join('');
+  assert.equal(hosts({ service: '' }), 'abcde'); assert.equal(hosts({ service: 'https' }), 'ac'); assert.equal(hosts({ service: 'ssh' }), 'b');
+  assert.equal(hosts({ service: 'unknown' }), 'de'); assert.equal(hosts({ service: 'http' }), '', 'an exact name, not a prefix');
+  assert.equal(hosts({ service: 'https', grade: 'B' }), 'c', 'combines with the other filters');
+});
+
+t('an open port where nothing is recognised is listed as service "unknown", not by its port number or hint', async () => {
+  const net = require('net');
+  const { EndpointAnalyzer } = require('../src/analyzer');
+  // accepts connections and says nothing; `onData` decides what happens to whatever a client sends
+  const serve = (onData) => new Promise((resolve) => {
+    const srv = net.createServer((sock) => {
+      sock.on('error', () => {});
+      const idle = setTimeout(() => sock.destroy(), 150); sock.on('close', () => clearTimeout(idle));
+      sock.on('data', (d) => onData(sock, d));
+    });
+    srv.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+  const cfg = { ...require('../src/store').DEFAULT_CONFIG, checkTrust: false, reverseDns: false };
+  const analyse = (srv, service) => new EndpointAnalyzer({ host: '127.0.0.1', ip: '127.0.0.1', port: srv.address().port, service, sni: null, hostIsName: false, names: [],
+    connectTimeout: 1500, readTimeout: 1500, connectRetries: 0 }, cfg).run();
+  const silent = await serve((sock) => sock.destroy()); // drops whatever it does not understand
+  const web = await serve((sock, d) => (/^GET /.test(d.toString('latin1')) ? sock.end('HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok') : sock.destroy()));
+  try {
+    for (const hint of ['http', null, 'https']) {
+      const r = await analyse(silent, hint);
+      assert.equal(r.service, 'unknown', `hint ${hint}`); assert.equal(r.grade, null); assert.equal(r.encrypted, false); assert(!r.plaintext && !r.error && !r.http);
+      assert.equal(r.note, 'Open port, no SSL/TLS detected'); assert.deepEqual(r.findings, []);
+    }
+    const r = await analyse(web, 'http'); // it answers HTTP: recognised, named and graded
+    assert.equal(r.service, 'http'); assert.equal(r.plaintext, true); assert.equal(r.http.status, 200); assert(r.grade, 'graded');
+  } finally { silent.close(); web.close(); }
 });
 
 // ---- protocol module test files ----

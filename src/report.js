@@ -41,8 +41,9 @@ function applyFilters(results, f = {}) {
   const q = String(f.q || '').trim().toLowerCase();
   return results.filter((r) => {
     if (!isEnc(r) && !r.error && f.nontls === '0') return false; // unencrypted ports are included unless nontls=0
-    if (f.grade && r.grade !== f.grade) return false;
+    if (f.grade && (f.grade === '__none' ? GRADE_ORDER.includes(r.grade) : r.grade !== f.grade)) return false; // __none: not graded
     if (f.proto === '__none' ? isEnc(r) || r.error : f.proto && !(r.protocolList || []).includes(f.proto)) return false;
+    if (f.service && (r.service || 'unknown') !== f.service) return false; // rows saved without a service count as unknown
     if (f.issues === '1' && worstSev(r) < 3) return false;
     if (f.nopq === '1' && !(pqOf(r) === false || (!isEnc(r) && !r.error))) return false;
     if (q) {
@@ -81,7 +82,7 @@ function reportPDF(scan, opts = {}) {
   // ---- title ----
   doc.text('Encryption Scanner report', M, doc.y, { font: 'F2', size: 20 }); doc.y += 28;
   const f = opts.filters || {};
-  const filterText = [f.q && `search "${f.q}"`, f.grade && `grade ${f.grade}`, f.proto && (f.proto === '__none' ? 'no encryption' : `protocol ${f.proto}`),
+  const filterText = [f.q && `search "${f.q}"`, f.grade && (f.grade === '__none' ? 'not graded' : `grade ${f.grade}`), f.proto && (f.proto === '__none' ? 'no encryption' : `protocol ${f.proto}`), f.service && `service ${f.service}`,
     f.issues === '1' && 'only high/critical findings', f.nontls === '0' && 'unencrypted open ports hidden', f.nopq === '1' && 'only without post-quantum key exchange'].filter(Boolean);
   doc.paragraph(`Scan ${scan.id} · started ${when(scan.startedAt)} · finished ${when(scan.finishedAt)} · status ${scan.status}${scan.trigger ? ` (${scan.trigger})` : ''}`, { color: '#555555' });
   doc.paragraph(`Report generated ${new Date().toLocaleString()} · ${rs.length} of ${all.length} endpoint(s)${filterText.length ? ` · filters: ${filterText.join(', ')}` : ''}`, { color: '#555555', gap: 10 });

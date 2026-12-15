@@ -162,7 +162,7 @@ Things that work differently in a container:
 | PPTP | Detection with vendor, host name and firmware; flagged because MS-CHAPv2/MPPE is broken. |
 | DTLS / QUIC | DTLS 1.0/1.2 versions, cipher suites and certificate (AnyConnect, RDP-UDP, CoAP). QUIC version negotiation and the TLS 1.3 handshake inside QUIC: ciphers, groups, ALPN and certificate. |
 | WireGuard | Closed vs open\|filtered only. WireGuard never answers anyone without valid keys and has no cipher negotiation, so it can't be confirmed or rated from outside. |
-| No encryption | Telnet, rlogin/rsh/rexec, FTP/SMTP/IMAP/POP3/LDAP/XMPP/NNTP/Sieve without STARTTLS, PostgreSQL/MySQL without SSL, Redis, MongoDB, and plain HTTP that doesn't redirect to HTTPS. For plain HTTP it follows redirects that stay on the same host over HTTP (3xx, meta refresh and simple script redirects on stub pages, up to 5), then looks for a login. **F (critical):** HTTP Basic authentication, or a password form that submits over HTTP, the same rating as telnet. **C (high):** Digest, NTLM or Negotiate challenges, a password form on an HTTP page that posts to HTTPS (the page can be altered in transit), or a likely script-built login page (by title or login script). HSTS on HTTPS sites. |
+| No encryption | Telnet, rlogin/rsh/rexec, FTP/SMTP/IMAP/POP3/LDAP/XMPP/NNTP/Sieve without STARTTLS, PostgreSQL/MySQL without SSL, Redis, MongoDB, and plain HTTP that doesn't redirect to HTTPS. For plain HTTP it follows redirects that stay on the same host over HTTP (3xx, meta refresh and simple script redirects on stub pages, up to 5), then looks for a login. **F (critical):** HTTP Basic authentication, or a password form that submits over HTTP, the same rating as telnet. **C (high):** Digest, NTLM or Negotiate challenges, a password form on an HTTP page that posts to HTTPS (the page can be altered in transit), or a likely script-built login page (by title or login script). HSTS on HTTPS sites. An open port where nothing is recognised is listed with the service `unknown` and no grade, not under the service its port number suggests. |
 | Certificate | Chain, subject, issuer, SANs, validity, key type and size, signature algorithm, self-signed status and hostname match. The chain is validated against the system CA store, Node's bundled roots and any private CAs you add (missing intermediates, unknown roots, bad signatures). On TLS 1.3-only servers the certificate is read by decrypting the handshake. |
 | Post-quantum | Dashboard summary of which endpoints offer hybrid post-quantum key exchange (TLS X25519MLKEM768 and friends, SSH mlkem768x25519 / sntrup761). |
 | Changes | Each scan is compared with the previous completed scan of the same targets: changed certificates or SSH host keys, grade drops, new weaknesses, and endpoints that appeared or disappeared. |
@@ -201,6 +201,9 @@ and Tibetan are not reordered.
   "hosts analysed in parallel" or add a delay between handshakes if IDS/IPS or rate
   limiting is a concern. Turning off "enumerate every cipher suite" switches to a quick
   check of protocol support only.
+* An open port is analysed as soon as discovery finds it. Up to "ports analysed in
+  parallel per host" (default 4) ports of the same host are analysed at once; set it
+  to 1 for devices that cope badly with several connections at a time.
 * Only scan networks you are authorised to test.
 
 ## License

@@ -59,6 +59,7 @@
       <input id="fSearch" type="search" placeholder="Filter host, port, service, cipher, algorithm, finding…">
       <select id="fGrade"><option value="">All grades</option></select>
       <select id="fProto"><option value="">Any protocol</option></select>
+      <select id="fService" title="Only endpoints of this service"><option value="">Any service</option></select>
       <label title="Only endpoints with high or critical findings"><input type="checkbox" id="fIssues"> High/critical only</label>
       <label title="Include open ports that have no encryption"><input type="checkbox" id="fNonTls" checked> Show unencrypted</label>
       <label title="Endpoints offering only classical key exchange (no ML-KEM / sntrup hybrid), plus unencrypted ones. Endpoints whose key exchange could not be determined are left out."><input type="checkbox" id="fNoPq"> Not post-quantum only</label>
@@ -198,6 +199,7 @@
             <label>Discovery retries before "closed"<input type="number" name="discoveryRetries"></label>
             <label>Port-scan concurrency<input type="number" name="portConcurrency"></label>
             <label>Hosts analysed in parallel<input type="number" name="hostConcurrency"></label>
+            <label title="Open ports of the same host analysed at the same time. 1 analyses them one after another.">Ports analysed in parallel per host<input type="number" name="portsPerHost"></label>
             <label>Delay between handshakes (ms)<input type="number" name="probeDelayMs"></label>
             <label>Cipher suites per ClientHello<input type="number" name="cipherChunkSize"></label>
             <label>Max hosts per scan<input type="number" name="maxHosts"></label>

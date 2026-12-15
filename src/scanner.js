@@ -221,7 +221,7 @@ class Scan extends EventEmitter {
       res.transport = transport;
       this.results.push(res);
       this.emit('result', res);
-      if (res.sharedWith) this.log(`${where(res.host)} same address as ${res.sharedWith}; reused its ${res.service || 'result'} analysis`);
+      if (res.sharedWith) this.log(`${where(res.host)} same address as ${res.sharedWith}; reused its ${res.service && res.service !== 'unknown' ? res.service : 'result'} analysis`);
       else {
         this.log(`${where(res.host)} ${res.encrypted ? `grade ${res.grade} [${(res.protocolList || []).join(' ')}]` : res.error ? `error: ${res.error}` : 'no encryption detected'} (${res.probes} probes, ${(res.durationMs / 1000).toFixed(1)}s)`,
           res.error ? 'warn' : 'info');
@@ -262,28 +262,36 @@ class Scan extends EventEmitter {
       this.log(`Discovery: ${endpoints.length} address(es), ${probes.length} probe(s) (${probes.length - nUdp} TCP, ${nUdp} UDP)`);
       this.progress();
       // ---- Analysis runs alongside discovery: an open port is analysed as soon as it is found.
-      // Addresses are analysed in parallel (hostConcurrency), the ports of one address in turn.
-      const addresses = new Map(); // ip -> { queue: open ports waiting for analysis, busy }
+      // Addresses are analysed in parallel (hostConcurrency), and so are the open ports of one
+      // address (portsPerHost).
+      const addresses = new Map(); // ip -> { queue: open ports waiting for analysis, busy, wake }
       const slots = semaphore(cfg.hostConcurrency);
+      const perHost = Math.max(1, Number(cfg.portsPerHost) || 1);
       const workers = new Set();
       let failure = null;
       const analyseAddress = async (ip, a) => {
         await Promise.race([slots.acquire(), this.stopped]);
         if (this.signal.aborted) return;
+        const running = new Set(); // this address's ports under analysis
         try {
           const nm = await this.reverseNames(ip);
-          while (a.queue.length && !this.signal.aborted) {
+          while (!this.signal.aborted && (a.queue.length || running.size)) {
             a.queue.sort((x, y) => x.port - y.port); // lowest port first, of those found so far
-            await this.analysePort(a.queue.shift(), nm);
+            while (a.queue.length && running.size < perHost) {
+              const job = this.analysePort(a.queue.shift(), nm).catch((e) => { failure = failure || e; }).finally(() => running.delete(job));
+              running.add(job);
+            }
+            // until one of them is done, or another open port of this address is found
+            await Promise.race([...running, new Promise((resolve) => { a.wake = resolve; })]);
           }
-        } finally { a.busy = false; slots.release(); }
+        } finally { a.busy = false; a.wake = null; slots.release(); }
       };
       const analyse = (p) => {
         this.state.analysis.total += p.names.length;
         let a = addresses.get(p.ip);
-        if (!a) addresses.set(p.ip, a = { queue: [], busy: false });
+        if (!a) addresses.set(p.ip, a = { queue: [], busy: false, wake: null });
         a.queue.push(p);
-        if (a.busy) return; // its worker takes this port after the one it is on
+        if (a.busy) { if (a.wake) a.wake(); return; } // its worker takes this port as soon as it has room
         a.busy = true;
         const w = analyseAddress(p.ip, a).catch((e) => { failure = failure || e; }).finally(() => workers.delete(w));
         workers.add(w);

@@ -48,7 +48,8 @@ const DEFAULT_CONFIG = {
   discoveryRetries: 2,          // extra attempts before a silent port is called closed
   readTimeoutMs: 6000,
   portConcurrency: 200,
-  hostConcurrency: 8,
+  hostConcurrency: 8,           // addresses analysed at the same time
+  portsPerHost: 4,              // open ports of one address analysed at the same time
   probeDelayMs: 0,
   cipherChunkSize: 128,
   maxHosts: 65536,
@@ -58,7 +59,7 @@ const DEFAULT_CONFIG = {
 
 const NUM_LIMITS = {
   connectTimeoutMs: [200, 60000], connectRetries: [0, 10], discoveryRetries: [0, 10], readTimeoutMs: [500, 120000], portConcurrency: [1, 2000],
-  hostConcurrency: [1, 128], probeDelayMs: [0, 10000], cipherChunkSize: [8, 512],
+  hostConcurrency: [1, 128], portsPerHost: [1, 64], probeDelayMs: [0, 10000], cipherChunkSize: [8, 512],
   maxHosts: [1, 16777216], scheduleMinutes: [0, 525600], keepScans: [1, 10000],
 };
 

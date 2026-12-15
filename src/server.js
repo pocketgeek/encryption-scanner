@@ -188,7 +188,7 @@ const server = http.createServer(async (req, res) => {
         return res.end(toCSV(doc));
       }
       if (m[2] === '.pdf') {
-        const filters = Object.fromEntries(['q', 'grade', 'proto', 'issues', 'nontls', 'nopq'].map((k) => [k, url.searchParams.get(k) || '']));
+        const filters = Object.fromEntries(['q', 'grade', 'proto', 'service', 'issues', 'nontls', 'nopq'].map((k) => [k, url.searchParams.get(k) || '']));
         const buf = reportPDF(doc, { filters });
         res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': buf.length, 'Content-Disposition': `attachment; filename="encryption-report-${m[1]}.pdf"` });
         return res.end(buf);
