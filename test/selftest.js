@@ -389,6 +389,265 @@ t('plain HTTP: login prompts and forms are found and graded', async () => {
   } finally { srv.close(); }
 });
 
+// ---- server names (SNI), sites on one address, exclusions ----
+/**
+ * Minimal TLS 1.2 server. `sites` maps a server name to its certificate (DER, null for none, or a
+ * function of the hello for a site that holds several).
+ * A hello that names none of them gets `fallback`: 'refuse' (a fatal unrecognized_name alert, as a
+ * strict-SNI server sends), a certificate, or null. `seen` lists the server name of every hello.
+ */
+async function fakeTLS() {
+  const net = require('net');
+  const SUITES_OFFERED = [0xc02f, 0x009c];
+  const record = (type, payload) => Buffer.concat([Buffer.from([type, 3, 3, payload.length >> 8, payload.length & 255]), payload]);
+  const alert = (code) => record(21, Buffer.from([2, code]));
+  const hs = (type, body) => Buffer.concat([Buffer.from([type, 0, body.length >> 8, body.length & 255]), body]);
+  const vec24 = (b) => Buffer.concat([Buffer.from([0, b.length >> 8, b.length & 255]), b]);
+  const parseHello = (rec) => {
+    let p = 5 + 4;                                  // record header, handshake header
+    const version = rec.readUInt16BE(p); p += 2 + 32;
+    p += 1 + rec[p];                                // session id
+    const n = rec.readUInt16BE(p); p += 2;
+    const ciphers = []; for (let i = 0; i < n; i += 2) ciphers.push(rec.readUInt16BE(p + i));
+    p += n; p += 1 + rec[p];                        // compression methods
+    let sni = null;
+    if (p + 2 <= rec.length) {
+      const end = p + 2 + rec.readUInt16BE(p); p += 2;
+      while (p + 4 <= end) {
+        const type = rec.readUInt16BE(p); const len = rec.readUInt16BE(p + 2);
+        if (type === 0) sni = rec.subarray(p + 9, p + 4 + len).toString('ascii'); // list length, name type, name length
+        p += 4 + len;
+      }
+    }
+    return { version, ciphers, sni };
+  };
+  const f = { sites: {}, fallback: 'refuse', seen: [], connections: 0 };
+  const srv = net.createServer((sock) => {
+    f.connections++;
+    let buf = Buffer.alloc(0);
+    sock.on('error', () => {});
+    sock.on('data', (d) => {
+      buf = Buffer.concat([buf, d]);
+      if (buf[0] !== 22) return sock.destroy();     // SSL 2.0 hello
+      if (buf.length < 5 || buf.length < 5 + buf.readUInt16BE(3)) return;
+      const h = parseHello(buf);
+      f.seen.push(h.version > 0x0300 ? h.sni : undefined); // SSL 3.0 hellos have no extensions, so no name
+      const known = h.sni != null && Object.prototype.hasOwnProperty.call(f.sites, h.sni);
+      if (!known && f.fallback === 'refuse') return sock.end(alert(112));
+      let cert = known ? f.sites[h.sni] : f.fallback;
+      if (typeof cert === 'function') cert = cert(h); // a site with several certificates picks one by the hello
+      const cipher = SUITES_OFFERED.find((c) => h.ciphers.includes(c));
+      if (h.version < 0x0303) return sock.end(alert(70));
+      if (!cipher) return sock.end(alert(40));
+      const hello = Buffer.concat([Buffer.from([3, 3]), Buffer.alloc(32, 7), Buffer.from([0, cipher >> 8, cipher & 255, 0, 0, 0])]);
+      const flight = [hs(2, hello)];
+      if (cert) flight.push(hs(11, vec24(vec24(cert))));
+      flight.push(hs(14, Buffer.alloc(0)));
+      sock.end(record(22, Buffer.concat(flight)));
+    });
+  });
+  await new Promise((res) => srv.listen(0, '127.0.0.1', res));
+  f.port = srv.address().port;
+  f.close = () => srv.close();
+  return f;
+}
+const sniCfg = () => ({ ...require('../src/store').DEFAULT_CONFIG, checkHTTP: false, checkTrust: false, reverseDns: false });
+const OBSOLETE = 'No TLS 1.2 or TLS 1.3';
+
+t('SNI: a server that refuses unnamed handshakes is analysed under the address\'s name, or reported as not analysed', async () => {
+  const { EndpointAnalyzer } = require('../src/analyzer');
+  const cfg = sniCfg();
+  const f = await fakeTLS();
+  f.sites = { 'site.test': null };
+  const scan = (over) => { f.seen.length = 0; return new EndpointAnalyzer({ host: '127.0.0.1', ip: '127.0.0.1', port: f.port, sni: null, hostIsName: false, names: [], connectTimeout: 2000, readTimeout: 2000, ...over }, cfg).run(); };
+  const titles = (r) => r.findings.map((x) => x.title);
+  try {
+    // address target: the second of its names is the one the server serves
+    let r = await scan({ names: ['Other.test.', 'not a host name', '10.1.2.3', 'site.test'] });
+    assert.deepEqual(f.seen.slice(0, 3), [null, 'other.test', 'site.test']);
+    assert(f.seen.length > 6 && f.seen.slice(3).every((s) => s === 'site.test' || s === undefined), 'analysis continues under the accepted name');
+    assert.equal(r.sni, 'site.test'); assert.equal(r.sniAuto, true); assert.equal(r.sniRefused, undefined);
+    assert.deepEqual(r.sniNames, [{ name: 'other.test', result: 'refused' }, { name: 'site.test', result: 'used' }]);
+    assert.equal(r.protocols['TLS1.2'].supported, true); assert.equal(r.protocols['TLS1.2'].ciphers.length, 2);
+    assert.notEqual(r.grade, '?');
+    assert(titles(r).includes('Server name (SNI) required')); assert(!titles(r).includes(OBSOLETE));
+    assert.equal(r.findings.find((x) => x.title === 'Server name (SNI) required').severity, 'info');
+
+    // no name known: not analysed, and not reported as "only obsolete protocols"
+    r = await scan({});
+    assert.deepEqual(r.sniRefused, { sni: null, tried: [] }); assert.equal(r.sni, null); assert.equal(r.sniAuto, undefined);
+    assert.equal(r.grade, '?'); assert.equal(r.tls, true);
+    assert(titles(r).includes('Not analysed: server name (SNI) required')); assert(!titles(r).includes(OBSOLETE));
+    assert(/no name is known/.test(r.findings[0].detail));
+
+    // a name is known, but the server does not serve it
+    r = await scan({ names: ['other.test'] });
+    assert.deepEqual(r.sniRefused, { sni: null, tried: ['other.test'] }); assert.equal(r.sni, null);
+    assert(/other\.test/.test(r.findings[0].detail));
+
+    // hostname target whose own name is refused: falls back to the address's name, or says which name was refused
+    r = await scan({ host: 'wrong.test', sni: 'wrong.test', hostIsName: true, names: ['site.test'] });
+    assert.equal(r.sni, 'site.test'); assert.equal(r.sniAuto, true); assert.equal(r.protocols['TLS1.2'].supported, true);
+    r = await scan({ host: 'wrong.test', sni: 'wrong.test', hostIsName: true, names: ['wrong.test'] });
+    assert.deepEqual(r.sniRefused, { sni: 'wrong.test', tried: [] });
+    assert(/for wrong\.test/.test(r.findings[0].detail)); assert(!titles(r).includes(OBSOLETE));
+
+    // a name that is accepted first time is left alone
+    r = await scan({ host: 'site.test', sni: 'site.test', hostIsName: true, names: ['other.test'] });
+    assert.equal(r.sni, 'site.test'); assert.equal(r.sniAuto, undefined); assert(!titles(r).some((x) => /SNI/.test(x)));
+
+    // a server that needs no name: nothing changes, and no name is tried
+    f.fallback = null;
+    r = await scan({ names: ['site.test'] });
+    assert.equal(r.sni, null); assert.equal(r.sniAuto, undefined); assert.equal(r.sniRefused, undefined); assert.equal(r.sniNames, undefined);
+    assert(f.seen.every((s) => s === null || s === undefined)); assert(!titles(r).some((x) => /SNI/.test(x)));
+    assert.equal(r.protocols['TLS1.2'].supported, true);
+  } finally { f.close(); }
+
+  // grading: the obsolete-protocols finding still stands when nothing was refused over the name
+  const none = { protocols: { 'TLS1.2': { supported: false, ciphers: [] } }, features: {} };
+  assert(grade(none).findings.some((x) => x.title === OBSOLETE));
+  assert(!grade({ ...none, sniRefused: { sni: null, tried: [] } }).findings.some((x) => x.title === OBSOLETE));
+});
+
+t('SNI: every name of an address is tried, and each one with its own certificate is analysed', async () => {
+  const { EndpointAnalyzer, analyzeSites } = require('../src/analyzer');
+  const cfg = sniCfg();
+  const A = der('leaf'); const B = der('int'); const D = der('ca');
+  const fp = (c) => require('crypto').createHash('sha256').update(c).digest('hex');
+  const leafOf = (r) => r.cert.chain[0].fingerprintSHA256;
+  const f = await fakeTLS();
+  const times = { connectTimeout: 2000, readTimeout: 2000 };
+  const first = (over) => new EndpointAnalyzer({ host: '127.0.0.1', ip: '127.0.0.1', port: f.port, sni: null, hostIsName: false, names: [], ...times, ...over }, cfg).run();
+  const sites = (rows, names, nameless) => analyzeSites({ ip: '127.0.0.1', port: f.port, names, nameless, ...times }, rows, cfg);
+  const names = ['a.test', 'b.test', 'c.test', 'x.test'];
+  try {
+    // strict server, scanned by address: a is used for the address, b has another certificate, c shares a's, x is not served
+    f.sites = { 'a.test': A, 'b.test': B, 'c.test': A }; f.fallback = 'refuse';
+    let r = await first({ names });
+    assert.equal(r.sni, 'a.test'); assert.equal(leafOf(r), fp(A));
+    f.seen.length = 0;
+    let found = await sites([r], names, false);
+    assert.deepEqual(found.map((x) => [x.host, x.sni, x.found, leafOf(x)]), [['b.test', 'b.test', 'name', fp(B)]]);
+    assert.equal(found[0].protocols['TLS1.2'].supported, true); assert.equal(found[0].cert.hostMatch, false);
+    const tried = [{ name: 'a.test', result: 'used' }, { name: 'b.test', result: 'own' }, { name: 'c.test', result: 'same', as: 'a.test' }, { name: 'x.test', result: 'refused' }];
+    assert.deepEqual(r.sniNames, tried); assert.deepEqual(found[0].sniNames, tried);
+    assert.equal(f.seen.filter((s) => s === 'c.test').length, 1, 'a name with a certificate already seen costs one handshake');
+    assert.equal(f.seen.filter((s) => s === 'x.test').length, 1);
+    assert.equal(f.seen.filter((s) => s === 'a.test').length, 1, 'the name already analysed is only asked for its certificate');
+
+    // server with a default site, scanned by address: every name is still tried
+    f.fallback = D;
+    r = await first({ names });
+    assert.equal(r.sni, null); assert.equal(leafOf(r), fp(D)); assert.equal(r.sniNames, undefined);
+    found = await sites([r], names, false);
+    assert.deepEqual(found.map((x) => [x.host, x.found, leafOf(x)]), [['a.test', 'name', fp(A)], ['b.test', 'name', fp(B)]]);
+    assert.deepEqual(r.sniNames, [{ name: 'a.test', result: 'own' }, { name: 'b.test', result: 'own' }, { name: 'c.test', result: 'same', as: 'a.test' }, { name: 'x.test', result: 'same', as: null }]);
+
+    // hostname target: its address is tried without a name, like an entered address, and so are the address's other names
+    r = await first({ host: 'a.test', sni: 'a.test', hostIsName: true });
+    found = await sites([r], ['a.test', 'b.test'], true);
+    assert.deepEqual(found.map((x) => [x.host, x.sni, x.found, leafOf(x)]), [['127.0.0.1', null, 'address', fp(D)], ['b.test', 'b.test', 'name', fp(B)]]);
+    assert.equal(found[0].cert.hostMatch, null);
+    assert.deepEqual(r.sniNames, [{ name: null, result: 'own' }, { name: 'b.test', result: 'own' }]);
+
+    // the same site whatever the name: no extra rows
+    f.sites = { 'a.test': A }; f.fallback = A;
+    r = await first({ host: 'a.test', sni: 'a.test', hostIsName: true });
+    assert.deepEqual(await sites([r], ['a.test', 'other.test'], true), []);
+    assert.deepEqual(r.sniNames, [{ name: null, result: 'same', as: 'a.test' }, { name: 'other.test', result: 'same', as: 'a.test' }]);
+
+    // one site holding two certificates (as with RSA + ECDSA), chosen by the hello: still one site
+    const two = (h) => (h.ciphers.length > 8 ? B : A);
+    f.sites = { 'a.test': two }; f.fallback = two;
+    r = await first({ host: 'a.test', sni: 'a.test', hostIsName: true });
+    assert.equal(leafOf(r), fp(A));
+    assert.deepEqual(await sites([r], ['a.test', 'other.test'], true), []);
+    assert.deepEqual(r.sniNames, [{ name: null, result: 'same', as: 'a.test' }, { name: 'other.test', result: 'same', as: 'a.test' }]);
+
+    // nothing to try, and rows that are not plain TLS, are left alone
+    f.sites = { 'a.test': A }; f.fallback = A;
+    r = await first({});
+    assert.deepEqual(await sites([r], [], false), []); assert.equal(r.sniNames, undefined);
+    assert.deepEqual(await sites([{ ...r, proto: { name: 'mssql' } }], names, true), []);
+    assert.deepEqual(await sites([{ ...r, tls: false }], names, true), []);
+  } finally { f.close(); }
+});
+
+t('exclusions: "!" target lines and the Exclude list, by address, subnet, range and name', () => {
+  const ports = parsePorts('443');
+  const hosts = (targets, exclude = '') => buildTargets(targets, exclude, ports).hosts.map((h) => h.host);
+  assert.deepEqual(hosts('10.0.0.0/29\n!10.0.0.3\n  ! 10.0.0.5  # printer'), ['10.0.0.1', '10.0.0.2', '10.0.0.4', '10.0.0.6']);
+  assert.deepEqual(hosts('!10.0.0.0/30\n10.0.0.0/29'), ['10.0.0.4', '10.0.0.5', '10.0.0.6'], 'an exclusion applies wherever it is written');
+  assert.deepEqual(hosts('10.0.0.1-6\n!10.0.0.2-4'), ['10.0.0.1', '10.0.0.5', '10.0.0.6']);
+  assert.deepEqual(hosts('a.example\nB.Example\n!b.example.'), ['a.example']);
+  assert.deepEqual(hosts('10.0.0.9:22\n!10.0.0.9:22'), [], 'ports on an exclusion are ignored: the whole host is excluded');
+  assert.deepEqual(hosts('# !10.0.0.1\n10.0.0.1'), ['10.0.0.1'], 'a commented-out exclusion does nothing');
+  assert.deepEqual(hosts('[2001:db8::1]\n!2001:0db8:0:0:0:0:0:1'), []);
+  assert.deepEqual(hosts('10.0.0.0/30', '10.0.0.1'), ['10.0.0.2']);
+  let r = buildTargets('10.1.2.3\n!10.0.0.0/8', '', ports); // larger than the host limit: fine for an exclusion
+  assert.deepEqual(r.hosts, []); assert.deepEqual(r.errors, []);
+  assert(r.exclusions.hasAddress('10.200.1.1')); assert(!r.exclusions.hasAddress('11.0.0.1')); assert(r.exclusions.hasAddress('::ffff:10.0.0.1'));
+  r = buildTargets('10.0.0.1\n!bad_spec', '!', ports);
+  assert.deepEqual(r.hosts.map((h) => h.host), ['10.0.0.1']); assert.equal(r.errors.length, 2); assert(/^Targets line 2/.test(r.errors[1]));
+  r = buildTargets('!Printer.Example.', '', ports);
+  assert(r.exclusions.hasName('printer.example')); assert(r.exclusions.has('PRINTER.example')); assert(!r.exclusions.has('other.example'));
+});
+
+t('scan: excluded hosts are not connected to however they are reached; a host name\'s address is scanned too', async () => {
+  const { Scan } = require('../src/scanner');
+  const { resolveFresh } = require('../src/dns');
+  const A = der('leaf'); const D = der('ca');
+  const f = await fakeTLS();
+  f.sites = { localhost: A }; f.fallback = D;
+  // names: what a reverse lookup of the address would return (no DNS server is asked in these tests)
+  const run = async (targets, exclude = '', names = null) => {
+    f.connections = 0; f.seen.length = 0;
+    const s = new Scan('test', { ...sniCfg(), targets, exclude, udpPorts: '', dnsServers: '127.0.0.1', connectTimeoutMs: 1500, readTimeoutMs: 1500 });
+    if (names) s.reverseNames = async () => ({ names, source: 'dns', mac: null });
+    await s.run();
+    return { rows: s.results.map((r) => [r.host, r.ip, r.found || null, r.grade !== '?']), status: s.state.status, connections: f.connections, sni: s.results.map((r) => r.sni) };
+  };
+  try {
+    let r = await run(`127.0.0.1:${f.port}`);
+    assert.equal(r.status, 'completed'); assert.deepEqual(r.rows, [['127.0.0.1', '127.0.0.1', null, true]]); assert(r.connections > 10);
+    r = await run(`127.0.0.1:${f.port}\n!127.0.0.1`);
+    assert.deepEqual(r.rows, []); assert.equal(r.connections, 0);
+    r = await run(`127.0.0.0/30:${f.port}`, '127.0.0.1');
+    assert.deepEqual(r.rows, []); assert.equal(r.connections, 0);
+    // the rest needs "localhost" to resolve to 127.0.0.1 without a DNS server (/etc/hosts)
+    const lo = await resolveFresh('localhost', sniCfg());
+    if (lo.source === '/etc/hosts' && lo.addresses.includes('127.0.0.1')) {
+      // host name target: one row for the name, one for what its address presents without a name
+      r = await run(`localhost:${f.port}`);
+      assert.deepEqual(r.rows, [['localhost', '127.0.0.1', null, true], ['127.0.0.1', '127.0.0.1', 'address', true]]);
+      // an excluded address is skipped although a target name resolves to it
+      r = await run(`localhost:${f.port}\n!127.0.0.1`);
+      assert.deepEqual(r.rows, []); assert.equal(r.connections, 0);
+      // an excluded name takes its addresses with it
+      r = await run(`127.0.0.1:${f.port}\n!localhost`);
+      assert.deepEqual(r.rows, []); assert.equal(r.connections, 0);
+      r = await run(`127.0.0.1:${f.port}`, 'localhost');
+      assert.deepEqual(r.rows, []); assert.equal(r.connections, 0);
+
+      // strict server, scanned by address: the address borrows its first name, the other name gets its own row
+      f.sites = { localhost: A, 'b.test': D }; f.fallback = 'refuse';
+      r = await run(`127.0.0.1:${f.port}`, '', ['localhost', 'b.test']);
+      assert.deepEqual(r.rows, [['127.0.0.1', '127.0.0.1', null, true], ['b.test', '127.0.0.1', 'name', true]]);
+      assert.deepEqual(r.sni, ['localhost', 'b.test']);
+      // an excluded name is not sent as a server name either
+      r = await run(`127.0.0.1:${f.port}\n!b.test`, '', ['localhost', 'b.test']);
+      assert.deepEqual(r.rows, [['127.0.0.1', '127.0.0.1', null, true]]); assert(!f.seen.includes('b.test'));
+      // address and name both listed: the name has its row, so the address (which answers to nothing else) adds none
+      r = await run(`127.0.0.1:${f.port}\nlocalhost:${f.port}`, '', ['localhost']);
+      assert.deepEqual(r.rows, [['localhost', '127.0.0.1', null, true]]);
+      // nothing the address answers to: it is reported as not analysed
+      r = await run(`127.0.0.1:${f.port}`, '', ['other.test']);
+      assert.deepEqual(r.rows, [['127.0.0.1', '127.0.0.1', null, false]]);
+    }
+  } finally { f.close(); }
+});
+
 // ---- protocol module test files ----
 const { execFileSync } = require('child_process');
 for (const f of fs.readdirSync(__dirname).filter((x) => x.endsWith('.test.js')).sort()) {

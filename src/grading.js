@@ -113,7 +113,16 @@ function grade(result) {
   if (sup('SSLv3')) add('high', 'protocol', 'SSL 3.0 supported', 'Vulnerable to POODLE; disable it.');
   if (sup('TLS1.0')) add('medium', 'protocol', 'TLS 1.0 supported', 'Deprecated by RFC 8996; BEAST-era CBC issues.');
   if (sup('TLS1.1')) add('medium', 'protocol', 'TLS 1.1 supported', 'Deprecated by RFC 8996.');
-  if (!sup('TLS1.2') && !sup('TLS1.3') && !(result.rdp && !result.tls)) add('high', 'protocol', 'No TLS 1.2 or TLS 1.3', 'Only obsolete protocols are offered.');
+  const refused = result.sniRefused; // every handshake was refused over the server name: nothing is known about the protocols
+  if (refused) {
+    const tried = refused.tried?.length ? refused.tried.join(', ') : null;
+    add('info', 'protocol', 'Not analysed: server name (SNI) required', refused.sni
+      ? `The server refused every handshake for ${refused.sni} (unrecognized_name alert): it serves no site under that name${tried ? `, nor under this address's names (${tried})` : ''}. Scan it by a name it serves.`
+      : `The server refuses handshakes without a server name it serves (unrecognized_name alert), and ${tried ? `accepted none of this address's names (${tried})` : 'no name is known for this address'}. Scan it by host name, or set a default SNI.`);
+  } else if (result.sniAuto) {
+    add('info', 'protocol', 'Server name (SNI) required', `The server refuses handshakes that do not name a site it serves (unrecognized_name alert). Analysed as ${result.sni}, a name of this address.`);
+  }
+  if (!refused && !sup('TLS1.2') && !sup('TLS1.3') && !(result.rdp && !result.tls)) add('high', 'protocol', 'No TLS 1.2 or TLS 1.3', 'Only obsolete protocols are offered.');
   if (!sup('TLS1.3') && (sup('TLS1.2'))) add('low', 'protocol', 'TLS 1.3 not supported', 'Enable TLS 1.3 for better security and performance.');
 
   // --- ciphers ---

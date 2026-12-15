@@ -1,6 +1,7 @@
 'use strict';
 // Full analysis of one host:port: protocol support, cipher enumeration, server
 // preference, key-exchange groups, protocol features, certificate.
+const net = require('net');
 const { probe, probeSSLv2, open } = require('./tls/conn');
 const { fetchTLS13 } = require('./tls/tls13');
 const { serviceFromBanner, DEFAULT_SERVICES, STARTTLS } = require('./tls/starttls');
@@ -24,44 +25,73 @@ const DETECT_SUITES = [0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0
   0xc009, 0xc013, 0xc00a, 0xc014, 0x009e, 0x009f, 0x0033, 0x0039, 0x009c, 0x009d, 0x002f,
   0x0035, 0x000a, 0x0005, 0x0004, 0x0016, 0xc012, 0x003c, 0x003d, 0xc027, 0xc028, 0xc023, 0xc024];
 
+const detectHello = () => ({ version: 0x0303, tls13: true, supportedVersions: [0x0304, 0x0303, 0x0302, 0x0301],
+  ciphers: DETECT_SUITES, keyShares: [{ group: 29, key: require('crypto').randomBytes(32) }] });
+
+// A server that serves no site under the name in the hello, or that got a hello naming none,
+// may refuse the handshake with a fatal unrecognized_name alert (RFC 6066).
+const nameRefused = (r) => !!(r && r.alert && r.alert.code === 112 && r.alert.level === 2);
+
+/** Names of an address that can be sent as SNI: every valid host name, minus those in `exclude`. */
+function sniCandidates(names, exclude = []) {
+  const clean = (n) => String(n).replace(/\.$/, '').toLowerCase();
+  const skip = new Set(exclude.filter(Boolean).map(clean));
+  const out = [];
+  for (const raw of names || []) {
+    const name = clean(raw);
+    if (net.isIP(name) || skip.has(name)) continue;
+    if (!/^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$/.test(name)) continue;
+    skip.add(name); out.push(name);
+  }
+  return out;
+}
+
+/** What a name tried as SNI led to, in words (sniNames entries: { name, result, as }; name null = no name sent). */
+function describeName(x) {
+  const what = { refused: 'refused', none: 'no certificate received', own: 'its own certificate, analysed separately',
+    used: 'accepted, and used to analyse the address', same: `same certificate as ${x.as || 'without a name'}` }[x.result] || x.result;
+  return `${x.name || '(no name)'}: ${what}`;
+}
+
 class Aborted extends Error {}
 
 class EndpointAnalyzer {
   constructor(target, cfg, ctx = {}) {
-    this.t = target;              // { host, ip, port, service, sni, connectTimeout, readTimeout, connectRetries }
+    this.t = target;              // { host, ip, port, service, sni, names, connectTimeout, readTimeout, connectRetries }
     if (!this.t.stats) this.t.stats = { ok: 0, failed: 0 };
     if (this.t.connectRetries == null) this.t.connectRetries = cfg.connectRetries ?? 3;
     this.cfg = cfg;
     this.log = ctx.log || (() => {});
     this.signal = ctx.signal || { aborted: false };
     this.probes = 0;
+    this.nameRefused = false;     // the server answered a hello with a fatal unrecognized_name alert
   }
 
   async _probe(helloOpts, opts) {
     if (this.signal.aborted) throw new Aborted('aborted');
     if (this.cfg.probeDelayMs) await sleep(this.cfg.probeDelayMs);
     this.probes++;
-    const r = await probe(this.t, helloOpts, opts);
+    let r = await probe(this.t, helloOpts, opts);
     if (r.connectError) {
       // one retry on transient connect failure
       await sleep(250);
       this.probes++;
-      const r2 = await probe(this.t, helloOpts, opts);
-      if (r2.connectError) throw new Error(`connection failed: ${r2.error}`);
-      return r2;
+      r = await probe(this.t, helloOpts, opts);
+      if (r.connectError) throw new Error(`connection failed: ${r.error}`);
     }
+    if (nameRefused(r)) this.nameRefused = true;
     return r;
   }
 
   /** Does the port speak TLS (directly or via STARTTLS)? Sets this.t.service. */
   async detect() {
     const known = this.t.service || DEFAULT_SERVICES[this.t.port];
-    const hello = { version: 0x0303, tls13: true, supportedVersions: [0x0304, 0x0303, 0x0302, 0x0301],
-      ciphers: DETECT_SUITES, keyShares: [{ group: 29, key: require('crypto').randomBytes(32) }] };
+    const hello = detectHello();
     const tryTLS = async (service) => {
       const t = { ...this.t, service };
       const r = await probe(t, hello, { stopAtServerHello: true });
       if (r.connectError) throw new Error(`connection failed: ${r.error}`);
+      if (nameRefused(r)) this.nameRefused = true;
       return r.tls ? r : null;
     };
     if (known === 'ssh' && this.cfg.checkSSH !== false) {
@@ -202,11 +232,47 @@ class EndpointAnalyzer {
     return found;
   }
 
+  /**
+   * The server refused the hello over its server name: it serves no site under the name
+   * sent, or none was sent (an address target has no name of its own). Try the names the
+   * address is known by (reverse DNS, mDNS, NetBIOS) and keep the first one that gets a
+   * ServerHello. The names after it are left to analyzeSites().
+   */
+  async _sniFallback(res) {
+    const sent = this.t.sni || null;
+    const names = sniCandidates(this.t.names, [sent]);
+    if (names.length) res.sniNames = [];
+    this.sniTried = [];
+    for (const name of names) {
+      const r = await this._probe({ ...detectHello(), sni: name }, { stopAtServerHello: true });
+      this.sniTried.push(name);
+      if (!r.serverHello) { res.sniNames.push({ name, result: nameRefused(r) ? 'refused' : 'none' }); continue; }
+      this.t.sni = name; res.sni = name; res.sniAuto = true;
+      res.sniNames.push({ name, result: 'used' });
+      this.log(`${this.t.host}:${this.t.port} refuses handshakes ${sent ? `for ${sent}` : 'without a server name'}; using ${name} as SNI`);
+      return;
+    }
+  }
+
+  /** The certificate the server presents for this target's server name: { fingerprint }, { refused: true } or {}. */
+  async leaf() {
+    // up to TLS 1.2 the certificate is sent in the clear; a TLS 1.3-only site needs its handshake decrypted
+    const r = await this._probe({ version: 0x0303, ciphers: DETECT_SUITES.filter((id) => !TLS13_SUITE_IDS.includes(id)) });
+    if (nameRefused(r)) return { refused: true };
+    if (r.certs && r.certs.length) return { fingerprint: parseCertificate(r.certs[0]).fingerprintSHA256 };
+    if (this.cfg.tls13Cert === 'never') return {};
+    this.probes++;
+    const r13 = await fetchTLS13(this.t);
+    if (r13.alert === 'unrecognized_name') return { refused: true };
+    return r13.ok && r13.certs.length ? { fingerprint: parseCertificate(r13.certs[0]).fingerprintSHA256 } : {};
+  }
+
   async run() {
     const started = Date.now();
     const res = { host: this.t.host, port: this.t.port, sni: this.t.sni || null, service: null,
       tls: false, protocols: {}, groups: {}, features: {}, cert: null, findings: [], grade: null,
       startedAt: new Date(started).toISOString() };
+    if (this.t.found) res.found = this.t.found; // not a target: found on a target's address (see analyzeSites)
     try {
       let isTLS;
       const mod = modules.moduleFor('tcp', this.t.port, this.t.service, this.cfg);
@@ -290,6 +356,7 @@ class EndpointAnalyzer {
     try {
       res.tls = true;
       this.log(`${this.t.host}:${this.t.port} speaks TLS (${res.service || 'direct'}), enumerating`);
+      if (this.nameRefused) await this._sniFallback(res);
 
       const enabled = PROTOCOL_ORDER.filter((p) => this.cfg.protocols[p]);
       const extOpts = {}; // per-protocol overrides (extension intolerance)
@@ -312,6 +379,13 @@ class EndpointAnalyzer {
           if (retry.found.length) { found = retry.found; extOpts[p] = { extensions: false }; res.features.extensionIntolerant.push(p); }
         }
         res.protocols[p] = { supported: found.length > 0, ciphers: found };
+      }
+      // Nothing negotiated, and the server objected to the server name: the endpoint was not
+      // analysed, which is a different result from "supports no protocol". (Once a name has
+      // been accepted, refusals only come from hellos that cannot carry one, such as SSL 3.0.)
+      if (this.nameRefused && !res.sniAuto && !enabled.some((p) => res.protocols[p]?.supported)) {
+        res.sniRefused = { sni: this.t.sni || null, tried: this.sniTried || [] };
+        this.log(`${this.t.host}:${this.t.port} refuses every handshake ${this.t.sni ? `for ${this.t.sni}` : 'without a server name'} (unrecognized_name); not analysed`);
       }
 
       // Server preference order
@@ -481,4 +555,65 @@ async function analyzeIKEEndpoint(target, cfg, ctx = {}) {
   return a._finish(res, started);
 }
 
-module.exports = { EndpointAnalyzer, analyzeIKEEndpoint, analyzeUDPModule, versionName };
+/**
+ * One address can serve several sites on a TLS port, told apart by the server name (SNI) in
+ * the hello, so each analysis sees just one of them. `rows` are the results already obtained
+ * for the address and port. This asks the server for its certificate without a name (when
+ * target.nameless is set: nothing was analysed by address) and under every name in
+ * target.names that has not been tried, and runs a full analysis wherever the certificate
+ * is one not seen before. Returns those extra results, marked found: 'address' | 'name'.
+ * Every TLS row gets sniNames: what each name led to.
+ * target: { ip, port, names, nameless, connectTimeout, readTimeout, connectRetries }
+ */
+async function analyzeSites(target, rows, cfg, ctx = {}) {
+  const usable = rows.filter((r) => r.tls && !r.proto && !r.rdp && !r.error && !r.sniRefused
+    && Object.values(r.protocols || {}).some((p) => p.supported));
+  if (!usable.length) return [];
+  if (usable.some((r) => r.features?.extensionIntolerant?.length)) return []; // no extensions, so no server name either
+  const log = ctx.log || (() => {});
+  const tried = []; // { name, result, as }
+  for (const r of rows) for (const x of r.sniNames || []) if (!tried.some((y) => y.name === x.name)) tried.push(x);
+  const known = [...tried.map((x) => x.name), ...rows.flatMap((r) => [r.sni, r.host])];
+  const candidates = [...(target.nameless ? [null] : []), ...sniCandidates(target.names, known)];
+  if (!candidates.length) { if (tried.length) for (const r of usable) r.sniNames = tried; return []; }
+
+  const base = { ip: target.ip, port: target.port, service: usable[0].service, connectTimeout: target.connectTimeout,
+    readTimeout: target.readTimeout, connectRetries: target.connectRetries };
+  const where = `${target.ip}:${target.port}`;
+  const leafFor = async (name) => {
+    const a = new EndpointAnalyzer({ ...base, host: target.ip, sni: name }, cfg, ctx);
+    try { return await a.leaf(); } catch (e) { if (e instanceof Aborted) throw e; return {}; } finally { usable[0].probes += a.probes; }
+  };
+  const seen = new Map(); // certificate -> the server name it was presented for (null: no name)
+  const out = [];
+  try {
+    // A site can hold several certificates (RSA and ECDSA) and pick one by the hello, so the
+    // rows' own certificates are not enough to compare with: ask the same way for their names.
+    for (const r of usable) {
+      const fp = r.cert?.chain?.[0]?.fingerprintSHA256;
+      if (fp && !seen.has(fp)) seen.set(fp, r.sni || null);
+      const leaf = await leafFor(r.sni || null);
+      if (leaf.fingerprint && !seen.has(leaf.fingerprint)) seen.set(leaf.fingerprint, r.sni || null);
+    }
+  } catch { return []; } // aborted
+  for (const name of candidates) {
+    if (ctx.signal?.aborted) break;
+    let leaf;
+    try { leaf = await leafFor(name); } catch { break; }
+    if (!leaf.fingerprint) { tried.push({ name, result: leaf.refused ? 'refused' : 'none' }); continue; }
+    if (seen.has(leaf.fingerprint)) { tried.push({ name, result: 'same', as: seen.get(leaf.fingerprint) }); continue; }
+    seen.set(leaf.fingerprint, name);
+    tried.push({ name, result: 'own' });
+    log(`${where} presents another certificate ${name ? `as ${name}` : 'without a server name'}: analysing that too`);
+    const t = name ? { ...base, host: name, sni: name, hostIsName: true, names: [], found: 'name' }
+      : { ...base, host: target.ip, sni: null, hostIsName: false, names: [], found: 'address' };
+    const r = await new EndpointAnalyzer(t, cfg, ctx).run();
+    if (ctx.signal?.aborted) break;
+    out.push(r);
+  }
+  log(`${where} server names tried: ${tried.map(describeName).join('; ')}`);
+  for (const r of [...usable, ...out]) r.sniNames = tried;
+  return out;
+}
+
+module.exports = { EndpointAnalyzer, analyzeIKEEndpoint, analyzeUDPModule, analyzeSites, describeName, sniCandidates, versionName };

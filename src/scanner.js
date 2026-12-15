@@ -3,7 +3,7 @@
 const net = require('net');
 const { EventEmitter } = require('events');
 const { buildTargets, parsePorts } = require('./targets');
-const { EndpointAnalyzer, analyzeIKEEndpoint, analyzeUDPModule } = require('./analyzer');
+const { EndpointAnalyzer, analyzeIKEEndpoint, analyzeUDPModule, analyzeSites } = require('./analyzer');
 const modules = require('./modules');
 const { diffScans } = require('./changes');
 const { resolveFresh, hostNames } = require('./dns');
@@ -71,6 +71,19 @@ async function pool(items, limit, fn, signal) {
   await Promise.all(workers);
 }
 
+/**
+ * An excluded host name covers the host however a scan reaches it: by another name, by
+ * address or through a subnet. So the addresses it resolves to are excluded as well.
+ */
+async function resolveExclusions(exclusions, cfg, log = () => {}) {
+  await pool([...exclusions.names], 16, async (name) => {
+    const r = await resolveFresh(name, cfg);
+    for (const ip of r.addresses) exclusions.addAddress(ip);
+    if (r.addresses.length) log(`Excluded: ${name} and its address${r.addresses.length > 1 ? 'es' : ''} ${r.addresses.join(', ')}`);
+    else log(`Excluded: ${name} did not resolve, so only the name itself is excluded`, 'warn');
+  }, { aborted: false });
+}
+
 class Scan extends EventEmitter {
   constructor(id, cfg) {
     super();
@@ -84,6 +97,7 @@ class Scan extends EventEmitter {
       discovery: { done: 0, total: 0, open: 0 }, analysis: { done: 0, total: 0 }, errors: [], dns: [] };
     this.results = [];
     this.ptrCache = new Map(); // ip -> Promise<[name]>
+    this.exclusions = null;    // set by run(): hosts that are never scanned
   }
 
   /** Names of an address: reverse DNS, else mDNS / NetBIOS on local networks (once per scan). */
@@ -110,16 +124,23 @@ class Scan extends EventEmitter {
   /** Run a pool, but return as soon as the scan is stopped. */
   untilStopped(work) { return Promise.race([work, this.stopped]); }
 
-  /** Resolve every hostname now, with no cache, into one entry per address. */
+  /** Resolve every hostname now, with no cache, into one entry per address. Excluded addresses are dropped. */
   async resolve(hosts) {
     const out = [];
+    const excluded = (ip) => !!this.exclusions && this.exclusions.hasAddress(ip);
     await this.untilStopped(pool(hosts, 16, async (h) => {
-      if (!h.isName) { out.push({ ...h, ip: h.host }); return; }
+      if (!h.isName) {
+        if (excluded(h.host)) this.log(`${h.host} is the address of an excluded host name: not scanned`, 'warn');
+        else out.push({ ...h, ip: h.host });
+        return;
+      }
       const r = await resolveFresh(h.host, this.cfg);
       this.state.dns.push({ name: h.host, addresses: r.addresses, source: r.source, ttl: r.ttl, error: r.error });
       if (!r.addresses.length) { const m = `DNS: ${h.host} did not resolve (${r.error})`; this.state.errors.push(m); this.log(m, 'error'); return; }
-      const addrs = this.cfg.scanAllAddresses ? r.addresses : [r.addresses[0]];
       this.log(`DNS: ${h.host} -> ${r.addresses.join(', ')} (${r.source}, uncached)`);
+      const allowed = r.addresses.filter((ip) => !excluded(ip));
+      for (const ip of r.addresses) if (excluded(ip)) this.log(`${h.host} -> ${ip} is excluded: not scanned`, 'warn');
+      const addrs = this.cfg.scanAllAddresses ? allowed : allowed.slice(0, 1);
       for (const ip of addrs) out.push({ ...h, ip });
     }, this.signal));
     return out;
@@ -130,13 +151,15 @@ class Scan extends EventEmitter {
     this.state.status = 'running'; this.state.startedAt = new Date().toISOString();
     try {
       const defaultPorts = defaultPortList(cfg);
-      const { hosts, errors } = buildTargets(cfg.targets, cfg.exclude, defaultPorts, cfg.maxHosts);
+      const { hosts, errors, exclusions } = buildTargets(cfg.targets, cfg.exclude, defaultPorts, cfg.maxHosts);
+      this.exclusions = exclusions;
       this.state.errors.push(...errors);
       errors.forEach((e) => this.log(e, 'error'));
       if (!hosts.length) throw new Error('No targets to scan');
 
       this.state.phase = 'discovery';
       this.progress();
+      await this.untilStopped(resolveExclusions(exclusions, cfg, (m, level) => this.log(m, level)));
       const endpoints = await this.resolve(hosts);
 
       // ---- Phase 1: discovery (TCP connect + UDP IKE) ----
@@ -187,37 +210,67 @@ class Scan extends EventEmitter {
       await this.untilStopped(pool([...byIp.values()], cfg.hostConcurrency, async (eps) => {
         const nm = await this.reverseNames(eps[0].ip);
         const names = nm ? { ptr: nm.names, ptrSource: nm.source, ...(nm.mac ? { mac: nm.mac } : {}) } : {};
-        const shared = new Map(); // ip|port|transport -> first result, reused when SNI cannot matter
+        // Names an excluded host is known by are never sent anywhere, not even as SNI
+        const known = (nm?.names || []).filter((n) => !exclusions.hasName(n));
+        const ctx = { log: (m) => this.log(m), signal: this.signal };
+        const groups = new Map(); // ip|port|transport -> its endpoints: the address and/or each target name that leads to it
         for (const ep of eps.sort((a, b) => a.port - b.port)) {
-          if (this.signal.aborted) return;
           const key = `${ep.ip}|${ep.port}|${ep.transport}`;
-          const prev = shared.get(key);
-          if (prev && !prev.tls) {
+          if (!groups.has(key)) groups.set(key, []);
+          groups.get(key).push(ep);
+        }
+        for (const group of groups.values()) {
+          const { ip, port, transport } = group[0];
+          const where = (host) => `${host}:${port}/${transport}`;
+          const listed = group.filter((e) => e.isName).map((e) => e.host);
+          const rows = []; // this address and port's results, published together once every name has been tried
+          for (const ep of group) {
             if (this.signal.aborted) return;
-            const copy = { ...JSON.parse(JSON.stringify(prev)), host: ep.host, sharedWith: prev.host, probes: 0, durationMs: 0, ...names };
-            this.results.push(copy); this.state.analysis.done++; this.emit('result', copy);
-            this.log(`${ep.host}:${ep.port}/${ep.transport} same address as ${prev.host}; reused its ${prev.service || 'result'} analysis`);
-            this.progress();
-            continue;
+            const prev = rows[0]; // first result, reused when SNI cannot matter
+            if (prev && !prev.tls) {
+              rows.push({ ...JSON.parse(JSON.stringify(prev)), host: ep.host, sharedWith: prev.host, probes: 0, durationMs: 0 });
+              continue;
+            }
+            // a target name gets its own row, so the address does not borrow it as a server name
+            const target = { host: ep.host, ip, port, service: ep.service, hostIsName: ep.isName,
+              names: known.filter((n) => !listed.some((l) => l.toLowerCase() === n.toLowerCase())),
+              sni: ep.isName ? ep.host : (cfg.defaultSni || null),
+              connectTimeout: cfg.connectTimeoutMs, readTimeout: cfg.readTimeoutMs, connectRetries: cfg.connectRetries ?? 3 };
+            const res = transport !== 'udp' ? await new EndpointAnalyzer(target, cfg, ctx).run()
+              : ep.service === 'ike' ? await analyzeIKEEndpoint(target, cfg, ctx)
+                : await analyzeUDPModule(ep.service, target, cfg, ctx);
+            if (this.signal.aborted) return; // finished after stop: the scan is already saved
+            if (res.service === 'wireguard' && res.proto?.details?.state === 'closed' ) { this.state.analysis.done++; this.progress(); continue; }
+            rows.push(res);
           }
-          const target = { host: ep.host, ip: ep.ip, port: ep.port, service: ep.service, hostIsName: ep.isName, names: nm?.names || [],
-            sni: ep.isName ? ep.host : (cfg.defaultSni || null),
-            connectTimeout: cfg.connectTimeoutMs, readTimeout: cfg.readTimeoutMs, connectRetries: cfg.connectRetries ?? 3 };
-          const ctx = { log: (m) => this.log(m), signal: this.signal };
-          const res = ep.transport !== 'udp' ? await new EndpointAnalyzer(target, cfg, ctx).run()
-            : ep.service === 'ike' ? await analyzeIKEEndpoint(target, cfg, ctx)
-              : await analyzeUDPModule(ep.service, target, cfg, ctx);
-          if (this.signal.aborted) return; // finished after stop: the scan is already saved
-          if (res.service === 'wireguard' && res.proto?.details?.state === 'closed' ) { this.state.analysis.done++; this.progress(); continue; }
-          res.ip = ep.ip;
-          Object.assign(res, names);
-          res.transport = ep.transport;
-          if (!shared.has(key)) shared.set(key, res);
-          this.results.push(res);
-          this.state.analysis.done++;
-          this.emit('result', res);
-          this.log(`${ep.host}:${ep.port}/${ep.transport} ${res.encrypted ? `grade ${res.grade} [${(res.protocolList || []).join(' ')}]` : res.error ? `error: ${res.error}` : 'no encryption detected'} (${res.probes} probes, ${(res.durationMs / 1000).toFixed(1)}s)`,
-            res.error ? 'warn' : 'info');
+          // One address can serve several sites on a TLS port: see what it presents without a
+          // server name and under each of its other names, and analyse whatever is new
+          if (transport === 'tcp' && rows.some((r) => r.tls)) {
+            const found = await analyzeSites({ ip, port, names: known, nameless: !group.some((e) => !e.isName),
+              connectTimeout: cfg.connectTimeoutMs, readTimeout: cfg.readTimeoutMs, connectRetries: cfg.connectRetries ?? 3 }, rows, cfg, ctx);
+            if (this.signal.aborted) return;
+            this.state.analysis.total += found.length;
+            rows.push(...found);
+          }
+          const analysed = rows.filter((r) => r.tls && !r.sniRefused).map((r) => r.host);
+          for (const res of rows) {
+            this.state.analysis.done++;
+            if (res.sniRefused && analysed.length && net.isIP(res.host)) {
+              // the address only answers by server name, and its sites have their own rows
+              this.log(`${where(res.host)} answers only by server name; see ${analysed.join(', ')}`);
+              continue;
+            }
+            res.ip = ip;
+            Object.assign(res, names);
+            res.transport = transport;
+            this.results.push(res);
+            this.emit('result', res);
+            if (res.sharedWith) this.log(`${where(res.host)} same address as ${res.sharedWith}; reused its ${res.service || 'result'} analysis`);
+            else {
+              this.log(`${where(res.host)} ${res.encrypted ? `grade ${res.grade} [${(res.protocolList || []).join(' ')}]` : res.error ? `error: ${res.error}` : 'no encryption detected'} (${res.probes} probes, ${(res.durationMs / 1000).toFixed(1)}s)`,
+                res.error ? 'warn' : 'info');
+            }
+          }
           this.progress();
         }
       }, this.signal));
@@ -243,4 +296,4 @@ class Scan extends EventEmitter {
   }
 }
 
-module.exports = { Scan, tcpCheck, udpDetect, defaultPortList, pool };
+module.exports = { Scan, tcpCheck, udpDetect, defaultPortList, pool, resolveExclusions };

@@ -6,13 +6,13 @@ const net = require('net');
 const dgram = require('dgram');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
-const { parsePorts } = require('./targets');
+const { parsePorts, buildTargets } = require('./targets');
 const { resolveFresh, hostNames } = require('./dns');
 const { probe: tlsProbe } = require('./tls/conn');
 const { DEFAULT_SERVICES } = require('./tls/starttls');
 const modules = require('./modules');
 const { detectIKE } = require('./ike/ike');
-const { pool, udpDetect } = require('./scanner');
+const { pool, udpDetect, resolveExclusions } = require('./scanner');
 const { checkHTTP } = require('./plaintext');
 const { isRDP } = require('./rdp/rdp');
 
@@ -176,6 +176,12 @@ class Probe extends EventEmitter {
         st.addresses = r.addresses; st.ip = r.addresses[0]; st.dnsSource = r.source;
       }
       const ip = st.ip;
+      // Exclusions of the scan configuration ("!" target lines, Exclude list) hold here too
+      const { exclusions } = buildTargets(this.cfg.targets, this.cfg.exclude, [], this.cfg.maxHosts);
+      if (exclusions.size) {
+        await resolveExclusions(exclusions, this.cfg);
+        if (exclusions.has(host) || exclusions.hasAddress(ip)) throw new Error(`${host} is excluded from scanning (a "!" line in the targets, or the Exclude list)`);
+      }
       if (this.cfg.reverseDns !== false) {
         hostNames(ip, this.cfg).then((r) => { st.ptr = r.names; st.ptrSource = r.source; if (r.mac) st.mac = r.mac; this.update(true); }, () => {});
       }

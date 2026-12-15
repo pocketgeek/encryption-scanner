@@ -39,6 +39,10 @@ const moreNames = (r) => { const h = hostnameOf(r).toLowerCase(); return (r.ptr 
 const NAME_SOURCE = { dns: 'reverse DNS', '/etc/hosts': '/etc/hosts', mdns: 'mDNS', netbios: 'NetBIOS' };
 const altNames = (r) => { const p = ptrNames(r); return [...(r.ip && r.ip !== r.host ? [r.ip] : []), ...p.slice(0, 3), ...(p.length > 3 ? [`+${p.length - 3} more`] : [])]; };
 const rowKey = (r) => `${r.host}|${r.ip}|${r.port}|${r.transport || 'tcp'}`;
+/** Rows that are not targets: found on a target's address under another server name, or without one. */
+const FOUND = { name: 'found by server name', address: 'by address, no server name' };
+const SNI_RESULT = { refused: 'refused', none: 'no certificate received', own: 'its own certificate, listed separately', used: 'accepted; the address is analysed under it' };
+const sniResult = (x) => SNI_RESULT[x.result] || (x.result === 'same' ? `same certificate as ${x.as || 'without a name'}` : x.result);
 const portLabel = (r) => `${r.port}${r.transport === 'udp' ? '/udp' : ''}`;
 const ikeItems = (r) => r.ike ? [...(r.ike.ikev2?.encryption || []), ...(r.ike.ikev2?.prf || []), ...(r.ike.ikev2?.integrity || []), ...(r.ike.ikev2?.dhGroups || []),
   ...(r.ike.ikev1?.transforms || []).map((t) => ({ ...t, name: `${t.enc}/${t.hash}/${t.auth}/${t.group}` }))] : [];
@@ -239,16 +243,17 @@ function renderTable() {
     return `<tr data-key="${esc(rowKey(r))}">
       <td>${(() => {
         const h = hostnameOf(r); const more = moreNames(r);
-        if (!h) return '<span class="muted">—</span>';
+        const found = FOUND[r.found] ? `<div class="muted">${esc(FOUND[r.found])}</div>` : '';
+        if (!h) return found || '<span class="muted">—</span>';
         const src = r.host === h ? '' : NAME_SOURCE[r.ptrSource] || '';
-        return `<div${src ? ` title="from ${esc(src)}"` : ''}>${esc(h)}</div>${more.slice(0, 2).map((n) => `<div class="muted">${esc(n)}</div>`).join('')}${more.length > 2 ? `<div class="muted">+${more.length - 2} more</div>` : ''}`;
+        return `<div${src ? ` title="from ${esc(src)}"` : ''}>${esc(h)}</div>${found}${more.slice(0, 2).map((n) => `<div class="muted">${esc(n)}</div>`).join('')}${more.length > 2 ? `<div class="muted">+${more.length - 2} more</div>` : ''}`;
       })()}</td>
       <td class="mono">${esc(r.ip || '')}</td>
       <td class="num">${esc(portLabel(r))}</td>
       <td>${esc(r.service || '')}</td>
       <td>${r.error && !isEnc(r) ? badge('serious', '▲', 'error', r.error) : r.grade ? gradeEl(r.grade) : '<span class="muted">—</span>'}</td>
       <td>${isEnc(r) ? (r.protocolList || []).map(protoBadge).join('') : r.error ? '' : r.http?.redirectsToHttps ? badge('neutral', '→', 'no encryption, redirects to HTTPS') : badge('critical', '✖', 'no encryption')}</td>
-      <td>${(() => { const v = pqOf(r); return v === true ? badge('good', '✔', 'PQ') : v === false ? badge('warning', '●', 'classical') : isPlain(r) ? badge('critical', '✖', 'none') : '<span class="muted" title="key exchange not determined">—</span>'; })()}</td>
+      <td>${(() => { const v = pqOf(r); return v === true ? badge('good', '✔', 'PQ') : v === false ? badge('warning', '●', 'classical') : isPlain(r) ? badge('neutral', '', 'N/A', 'not encrypted: no key exchange to rate') : '<span class="muted" title="key exchange not determined">—</span>'; })()}</td>
       <td class="num">${isEnc(r) ? (wk ? badge('serious', '▲', String(wk)) : badge('good', '✔', '0')) : ''}</td>
       <td>${leaf ? `${certKind ? badge(certKind[0], certKind[1], r.certStatus) : ''} ${esc(leaf.subject?.CN || leaf.subject?.text || '')}`
         : r.ssh ? `<span class="muted">host keys:</span> ${esc((r.ssh.hostKeys || []).map((k) => `${k.keyType} ${k.bits}`).join(', ') || '—')}`
@@ -312,7 +317,10 @@ function openDetail(key) {
   const yn = (v) => v === true ? badge('good', '✔', 'yes') : v === false ? badge('serious', '▲', 'no') : '<span class="muted">n/a</span>';
   const ynBad = (v) => v === true ? badge('serious', '▲', 'yes') : v === false ? badge('good', '✔', 'no') : '<span class="muted">n/a</span>';
   let h = kv([['IP', esc(r.ip)], ['Names', r.ptr ? (r.ptr.length ? `${esc(r.ptr.join(', '))} <span class="muted">(${esc(NAME_SOURCE[r.ptrSource] || r.ptrSource || '')})</span>` : '<span class="muted">none found (no PTR record, no mDNS / NetBIOS answer)</span>') : ''],
-    ['MAC address', r.mac ? `<span class="mono">${esc(r.mac)}</span> <span class="muted">(from NetBIOS)</span>` : ''], ['Service', esc(r.service)], ['SNI sent', esc(r.sni || '(none)')], ['Banner', r.banner ? `<code>${esc(r.banner)}</code>` : ''],
+    ['MAC address', r.mac ? `<span class="mono">${esc(r.mac)}</span> <span class="muted">(from NetBIOS)</span>` : ''], ['Service', esc(r.service)], ['SNI sent', esc(r.sni || '(none)') + (r.sniAuto ? ' <span class="muted">(a name of this address: the server refuses handshakes without a name it serves)</span>' : '')], ['Banner', r.banner ? `<code>${esc(r.banner)}</code>` : ''],
+    ['Found', r.found === 'name' ? `on ${esc(r.ip)}, which presents another certificate for this name <span class="muted">(a reverse-lookup name, not a scan target)</span>`
+      : r.found === 'address' ? 'by address: without a server name the server presents another certificate <span class="muted">(the address is not a scan target itself)</span>' : ''],
+    ['Server names tried', (r.sniNames || []).map((x) => `${esc(x.name || '(no name)')} <span class="muted">${esc(sniResult(x))}</span>`).join('<br>')],
     ['Scanned', esc(r.startedAt)],
     ['Connection attempts', r.connectStats ? `${r.connectStats.ok} ok${r.connectStats.failed ? ` · <b>${r.connectStats.failed} timed out</b> (retried on fresh connections)` : ''}` : ''],
     ['Analysis reused from', r.sharedWith ? `${esc(r.sharedWith)} (same address and port; SNI does not affect this protocol)` : ''], ['Duration / handshakes', `${(r.durationMs / 1000).toFixed(1)} s / ${r.probes}`], ['Error', r.error ? esc(r.error) : '']]);

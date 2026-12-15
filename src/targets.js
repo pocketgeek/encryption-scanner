@@ -3,6 +3,7 @@
 const net = require('net');
 
 const ipToInt = (ip) => ip.split('.').reduce((a, o) => a * 256 + Number(o), 0);
+const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.?$/i;
 const intToIp = (n) => [24, 16, 8, 0].map((s) => Math.floor(n / 2 ** s) % 256).join('.');
 
 // Services that only exist over UDP: "161/snmp" means UDP without writing "/udp".
@@ -107,30 +108,77 @@ function expandSpec(spec, maxHosts) {
     return out;
   }
   if (net.isIPv4(spec)) return [{ host: spec, isName: false }];
-  if (/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.?$/i.test(spec)) return [{ host: spec.replace(/\.$/, ''), isName: true }];
+  if (HOSTNAME.test(spec)) return [{ host: spec.replace(/\.$/, ''), isName: true }];
   throw new Error(`Unrecognised target "${spec}"`);
 }
 
-/** Build the endpoint list. Returns { hosts: [{host,isName,ports}], errors: [] }. */
+/**
+ * Hosts that are never scanned: the Exclude list, and target lines that start with "!".
+ * Addresses, subnets and ranges (of any size) are matched by address; host names by name.
+ * A scan also adds the addresses an excluded name resolves to, so that the host is left
+ * alone however it is reached: by another name, by address or through a subnet.
+ */
+class Exclusions {
+  constructor() { this.block = new net.BlockList(); this.names = new Set(); this.size = 0; }
+  /** Add one target spec: IP, CIDR, range, IPv6 address or host name. */
+  add(spec) {
+    let m;
+    if (net.isIPv6(spec)) this.block.addAddress(spec, 'ipv6');
+    else if ((m = spec.match(/^(\d+\.\d+\.\d+\.\d+)\/(\d{1,2})$/))) {
+      const bits = Number(m[2]);
+      if (!net.isIPv4(m[1])) throw new Error(`Bad IP in ${spec}`);
+      if (bits > 32) throw new Error(`Bad prefix in ${spec}`);
+      const size = 2 ** (32 - bits);
+      this.block.addSubnet(intToIp(Math.floor(ipToInt(m[1]) / size) * size), bits, 'ipv4');
+    } else if ((m = spec.match(/^(\d+\.\d+\.\d+\.\d+)-(\d+\.\d+\.\d+\.\d+|\d{1,3})$/))) {
+      if (!net.isIPv4(m[1]) || (m[2].includes('.') && !net.isIPv4(m[2]))) throw new Error(`Bad IP in ${spec}`);
+      const a = ipToInt(m[1]);
+      const b = m[2].includes('.') ? ipToInt(m[2]) : Math.floor(a / 256) * 256 + Number(m[2]);
+      if (b < a || b > 0xffffffff) throw new Error(`Bad range ${spec}`);
+      this.block.addRange(m[1], intToIp(b), 'ipv4');
+    } else if (net.isIPv4(spec)) this.block.addAddress(spec, 'ipv4');
+    else if (HOSTNAME.test(spec)) this.names.add(spec.replace(/\.$/, '').toLowerCase());
+    else throw new Error(`Unrecognised target "${spec}"`);
+    this.size++;
+  }
+  addAddress(ip) { if (net.isIP(ip)) this.block.addAddress(ip, net.isIPv6(ip) ? 'ipv6' : 'ipv4'); }
+  hasAddress(ip) {
+    const a = String(ip || '').replace(/^\[|\]$/g, '');
+    return net.isIP(a) ? this.block.check(a, net.isIPv6(a) ? 'ipv6' : 'ipv4') : false;
+  }
+  hasName(name) { return this.names.has(String(name || '').replace(/\.$/, '').toLowerCase()); }
+  has(host) { return net.isIP(String(host || '').replace(/^\[|\]$/g, '')) ? this.hasAddress(host) : this.hasName(host); }
+}
+
+/**
+ * Build the endpoint list. Returns { hosts: [{host,isName,ports}], errors: [], exclusions }.
+ * A target line that starts with "!" is an exclusion, like a line of the Exclude list;
+ * exclusions apply wherever they are written, before or after the targets they cover.
+ */
 function buildTargets(targetsText, excludeText, defaultPorts, maxHosts = 65536) {
   const errors = [];
-  const exclude = new Set();
-  for (const line of String(excludeText || '').split('\n')) {
-    try { const t = parseTargetLine(line); if (t) for (const h of expandSpec(t.spec, maxHosts)) exclude.add(h.host); }
-    catch (e) { errors.push(e.message); }
-  }
+  const exclusions = new Exclusions();
+  const exclude = (line, where) => {
+    try { const t = parseTargetLine(line); if (t) exclusions.add(t.spec); }
+    catch (e) { errors.push(where ? `${where}: ${e.message}` : e.message); }
+  };
+  for (const line of String(excludeText || '').split('\n')) exclude(line);
   const hosts = new Map();
   const lines = String(targetsText || '').split('\n');
+  const isExclusion = (line) => /^\s*!/.test(line);
+  const whereOf = (ln) => `Targets line ${ln + 1} ("${lines[ln].trim()}")`;
+  for (let ln = 0; ln < lines.length; ln++) if (isExclusion(lines[ln])) exclude(lines[ln].replace(/^\s*!/, ''), whereOf(ln));
   for (let ln = 0; ln < lines.length; ln++) {
     const line = lines[ln];
-    const where = `Targets line ${ln + 1} ("${line.trim()}")`;
+    if (isExclusion(line)) continue;
+    const where = whereOf(ln);
     let t;
     try { t = parseTargetLine(line); } catch (e) { errors.push(`${where}: ${e.message}`); continue; }
     if (!t) continue;
     let list;
     try { list = expandSpec(t.spec, maxHosts); } catch (e) { errors.push(`${where}: ${e.message}`); continue; }
     for (const h of list) {
-      if (exclude.has(h.host)) continue;
+      if (exclusions.has(h.host)) continue;
       const cur = hosts.get(h.host) || { ...h, ports: new Map() };
       for (const p of t.ports || defaultPorts) {
         const k = portKey(p);
@@ -144,7 +192,8 @@ function buildTargets(targetsText, excludeText, defaultPorts, maxHosts = 65536) 
   return {
     hosts: [...hosts.values()].map((h) => ({ host: h.host, isName: h.isName, explicit: !!h.explicit, ports: [...h.ports.values()] })),
     errors,
+    exclusions,
   };
 }
 
-module.exports = { parsePorts, formatPorts, portKey, buildTargets, parseTargetLine, expandSpec, UDP_SERVICES };
+module.exports = { parsePorts, formatPorts, portKey, buildTargets, parseTargetLine, expandSpec, Exclusions, UDP_SERVICES };

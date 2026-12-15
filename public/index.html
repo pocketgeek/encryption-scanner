@@ -126,9 +126,10 @@
       <div class="col">
         <label>Targets <span class="hint">One per line: IP, CIDR (10.0.0.0/24), range (10.0.0.10-50 or 10.0.0.10-10.0.1.20), hostname or [IPv6].
           Add <code>:ports</code> to scan only those ports on that target instead of the default list:
-          <code>host:443</code> · <code>10.0.0.0/24:80-443</code> · <code>10.0.0.5:22,80-90,443,2525/smtp</code> · <code>[2001:db8::1]:443</code>. Lines starting with # are ignored.</span>
+          <code>host:443</code> · <code>10.0.0.0/24:80-443</code> · <code>10.0.0.5:22,80-90,443,2525/smtp</code> · <code>[2001:db8::1]:443</code>. Lines starting with # are ignored.
+          Start a line with <code>!</code> to exclude it, the same as listing it under Exclude: <code>!10.0.0.7</code> · <code>!10.0.0.64/26</code> · <code>!printer.example.com</code>.</span>
           <textarea name="targets" rows="10" spellcheck="false"></textarea></label>
-        <label>Exclude <span class="hint">same syntax, hosts never touched</span>
+        <label>Exclude <span class="hint">same syntax, hosts never touched, however a scan reaches them: an excluded address is skipped even when a target name resolves to it, and an excluded name also excludes the addresses it resolves to. Ports are ignored here: the whole host is excluded.</span>
           <textarea name="exclude" rows="3" spellcheck="false"></textarea></label>
         <label>Default TCP ports <span class="hint">used for targets without their own <code>:ports</code>; comma list, ranges (1-1024), service hints (2525/smtp, 8445/smb, 14330/mssql, 5999/vnc). STARTTLS: smtp, imap, pop3, ftp, ldap, xmpp, nntp, sieve, postgres, mysql, rdp. SSH, VNC and telnet are also recognised by their banner.</span>
           <textarea name="ports" rows="3" spellcheck="false"></textarea></label>

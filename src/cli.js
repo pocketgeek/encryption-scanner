@@ -5,7 +5,7 @@ const net = require('net');
 const { EndpointAnalyzer } = require('./analyzer');
 const store = require('./store');
 const { resolveFresh, hostNames } = require('./dns');
-const { analyzeIKEEndpoint, analyzeUDPModule } = require('./analyzer');
+const { analyzeIKEEndpoint, analyzeUDPModule, analyzeSites } = require('./analyzer');
 
 async function main() {
   const args = process.argv.slice(2);
@@ -34,9 +34,18 @@ async function main() {
   if (udp && !udpSvc) { console.error('UDP needs --service (ike, ipmi, snmp, quic, dtls, openvpn, wireguard, kerberos)'); process.exit(2); }
   const r = !udp ? await new EndpointAnalyzer(t, cfg, ctx).run()
     : udpSvc === 'ike' ? await analyzeIKEEndpoint(t, cfg, ctx) : await analyzeUDPModule(udpSvc, t, cfg, ctx);
-  if (args.includes('--json')) { console.log(JSON.stringify(r, null, 2)); return; }
+  // Other sites on the same address and port, as a scan would look for: under the address's
+  // reverse-lookup names and, for a host name, without a server name. Not with an explicit --sni.
+  const more = !udp && !opt('--sni') ? await analyzeSites({ ip: t.ip, port, names: t.names, nameless: isName,
+    connectTimeout: t.connectTimeout, readTimeout: t.readTimeout }, [r], cfg, ctx) : [];
+  if (args.includes('--json')) { console.log(JSON.stringify(more.length ? { ...r, sites: more } : r, null, 2)); return; }
+  show(r);
+  for (const s of more) show(s);
+}
 
+function show(r) {
   console.log(`\n${r.host}:${r.port}  service=${r.service}  grade=${r.grade}  probes=${r.probes}  ${(r.durationMs / 1000).toFixed(1)}s`);
+  if (r.found) console.log(r.found === 'name' ? `Found under a reverse-lookup name of ${r.ip || 'the address'}` : 'The address itself, without a server name');
   if (r.error) console.log(`ERROR: ${r.error}`);
   if (r.proto || r.plaintext || r.http) {
     if (r.proto) console.log(`${r.proto.label}: protocols=${r.proto.protocolList.join(',') || '-'} encrypted=${r.proto.encrypted} tlsInside=${r.proto.tls}\n` + JSON.stringify(r.proto.details, null, 1));
