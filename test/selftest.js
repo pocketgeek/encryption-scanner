@@ -1248,6 +1248,24 @@ t('VNC server that refuses the scanner is not graded, and not compared with the 
   assert.deepEqual(diff({ ...normal, grade: 'A', findings: [] }, normal).map((c) => c.title), ['Grade dropped A → C', ...normal.findings.filter((f) => f.severity === 'high').map((f) => `New weakness: ${f.title}`)], 'real changes are still reported');
 });
 
+t('QUIC server that never answers a handshake gets the grade "?", and is not compared with the scans around it', async () => {
+  const { analyzeUDPModule } = require('../src/analyzer');
+  const { diffScans } = require('../src/changes');
+  const { createServer } = require('./fakes/quic');
+  const run = async (mode) => {
+    const s = await createServer(mode);
+    try { return await analyzeUDPModule('quic', { host: '127.0.0.1', ip: '127.0.0.1', port: s.address().port, sni: null, hostIsName: false, names: [], connectTimeout: 300, readTimeout: 300, connectRetries: 0 }, { ...require('../src/store').DEFAULT_CONFIG, readTimeoutMs: 300, enumerateCiphers: false }); } finally { s.close(); }
+  };
+  const [silent, refused, hello] = await Promise.all(['silent', 'refuse', 'hello'].map(run));
+  for (const r of [silent, refused]) { assert.equal(r.service, 'quic'); assert.equal(r.encrypted, true); assert.equal(r.grade, '?'); assert(r.note); assert(r.findings.some((f) => /^QUIC not analysed/.test(f.title))); }
+  assert.equal(hello.grade, 'A-', 'draft-29 offered: low'); assert(!hello.proto.inconclusive);
+  const at = (r) => { const c = JSON.parse(JSON.stringify(r)); c.port = 443; delete c.changes; return c; };
+  const worse = at(hello); worse.grade = 'B'; worse.findings.push({ severity: 'medium', category: 'x', title: 'x' });
+  const old = at(silent); old.grade = 'A-'; delete old.proto.inconclusive; // as saved by earlier versions
+  for (const before of [silent, old]) assert.deepEqual(diffScans({ results: [at(before)] }, [at(worse)]), []);
+  assert.equal(diffScans({ results: [at(hello)] }, [at(worse)]).length, 2, 'real changes are still reported');
+});
+
 // ---- protocol module test files ----
 const { execFileSync } = require('child_process');
 for (const f of fs.readdirSync(__dirname).filter((x) => x.endsWith('.test.js')).sort()) {

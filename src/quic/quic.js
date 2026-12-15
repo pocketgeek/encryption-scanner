@@ -728,7 +728,17 @@ async function analyze(target, opts = {}) {
 
     out.encrypted = !!(vn.versions || (main && main.any));
     out.details = details;
+    // Without a single ServerHello only the version list is known: no cipher, group or certificate to rate
+    if (!(main && main.sh) && !details.quicv2?.handshake && !(details.ciphers && details.ciphers.length)) {
+      out.inconclusive = !main ? `No handshake tried: the server offers only ${offered.map(versionName).join(', ')}`
+        : main.close ? `The server refused the QUIC handshake: ${main.close.tlsAlert || main.close.error || 'connection closed'}`
+          : 'No answer to the QUIC handshake';
+    }
     out.findings = buildFindings(details, out.protocolList, host);
+    if (out.inconclusive) {
+      out.findings.push({ severity: 'info', category: 'protocol', title: 'QUIC not analysed: no handshake succeeded', detail: `${out.inconclusive}. Its ciphers, key exchange and certificate are not known.${
+        main && !main.close ? ' The server does answer other QUIC packets, so a firewall or VPN on the way may be filtering QUIC connections; try from another network.' : ''}` });
+    }
     if (main && !main.sh && !vn.versions) out.error = main.error || (main.close ? `connection closed: ${main.close.tlsAlert || main.close.error}` : 'handshake failed');
   } catch (e) { out.error = e.message; }
   return out;

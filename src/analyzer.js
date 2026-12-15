@@ -540,6 +540,7 @@ class EndpointAnalyzer {
       const g = res.tls || res.ssh || res.ike || res.rdp ? grade(res) : { findings: [], grade: null, certStatus: null };
       res.findings = sortFindings([...g.findings, ...extra]); res.certStatus = g.certStatus;
       res.grade = res.proto ? worseGrade(g.grade, gradeFindings(res.proto.findings)) : g.grade;
+      if (res.proto?.inconclusive) { res.grade = '?'; res.note = res.proto.inconclusive; } // encryption is there, but could not be rated
       if (res.http && res.tls && g.grade && g.grade !== '?') res.grade = worseGrade(res.grade, gradeFindings(extra.filter((x) => x.category !== 'certificate')));
       if (st.failed) {
         const total = st.ok + st.failed;

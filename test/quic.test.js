@@ -181,6 +181,22 @@ t('Version Negotiation probe (IPv4 and IPv6 loopback)', async () => {
   }
 });
 
+t('a server that never answers or refuses the handshake is inconclusive; one ServerHello is enough to rate it', async () => {
+  const { createServer } = require('./fakes/quic');
+  const run = async (...a) => { const s = await createServer(...a); try { return await q.analyze({ host: '127.0.0.1', ip: '127.0.0.1', port: s.address().port, readTimeout: 200 }, { timeout: 200, enumerate: false }); } finally { s.close(); } };
+  const note = (r) => r.findings.find((f) => /^QUIC not analysed/.test(f.title));
+  const silent = await run('silent');
+  assert.equal(silent.encrypted, true); assert.deepEqual(silent.protocolList, ['QUICv1', 'draft-29']);
+  assert.equal(silent.inconclusive, 'No answer to the QUIC handshake'); assert.match(note(silent).detail, /firewall or VPN/);
+  const refused = await run('refuse');
+  assert.match(refused.inconclusive, /refused the QUIC handshake: .*handshake_failure/); assert.doesNotMatch(note(refused).detail, /firewall/);
+  const drafts = await run('silent', [0xff00001d]);
+  assert.equal(drafts.inconclusive, 'No handshake tried: the server offers only draft-29');
+  const hello = await run('hello');
+  assert.equal(hello.details.handshake.cipher.name, 'TLS_AES_128_GCM_SHA256'); assert.equal(hello.details.handshake.completed, false);
+  assert.equal(hello.inconclusive, undefined); assert(!note(hello));
+});
+
 t('closed port is reported as closed', async () => {
   const s = dgram.createSocket('udp4');
   await new Promise((r) => s.bind(0, '127.0.0.1', r));

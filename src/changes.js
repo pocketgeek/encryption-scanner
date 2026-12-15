@@ -9,9 +9,11 @@ const label = (r) => `${r.host}${r.ip && r.ip !== r.host ? ` (${r.ip})` : ''}:${
 const leafFp = (r) => r.cert?.chain?.[0]?.fingerprintSHA256 || r.rdp?.standardSecurity?.serverKey?.chain?.[0]?.fingerprintSHA256 || null;
 const hostKeys = (r) => Object.fromEntries((r.ssh?.hostKeys || []).filter((k) => k.fingerprint).map((k) => [k.type, k.fingerprint]));
 const weak = (r) => new Set((r.findings || []).filter((f) => ['critical', 'high', 'medium'].includes(f.severity) && f.category !== 'connectivity').map((f) => f.title));
-// The server turned the scanner away (VNC "Too many security failures"): its security was not seen.
-// Scans saved before results were marked inconclusive are known by the reason they recorded.
-const inconclusive = (r) => !!(r.proto?.inconclusive || (r.proto?.name === 'vnc' && r.proto.details?.failureReason));
+// The security of the endpoint was not seen: the server turned the scanner away (VNC "Too many security
+// failures") or never answered a handshake (QUIC). Scans saved before results were marked inconclusive
+// are known by what they recorded.
+const inconclusive = ({ proto }) => !!(proto?.inconclusive || (proto?.name === 'vnc' && proto.details?.failureReason)
+  || (proto?.name === 'quic' && !proto.details?.handshake?.cipher && !proto.details?.ciphers?.length));
 
 /**
  * prev: { id, finishedAt, results } ; results: current results array.
