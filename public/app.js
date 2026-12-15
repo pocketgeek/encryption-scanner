@@ -278,26 +278,30 @@ $$('#resultsTable th[data-sort]').forEach((th) => th.addEventListener('click', (
   renderTable();
 }));
 ['#fSearch', '#fGrade', '#fProto', '#fService', '#fIssues', '#fNonTls', '#fNoPq'].forEach((s) => $(s).addEventListener('input', () => { renderTable(); updateExportLinks(); }));
-$('#fGrade').innerHTML += GRADE_ORDER.map((g) => `<option>${g}</option>`).join('') + `<option value="${NOT_GRADED}">Not graded</option>`;
-function fillProtoFilter() {
-  const cur = $('#fProto').value;
-  $('#fProto').innerHTML = '<option value="">Any protocol</option>' + `<option value="${NO_ENC}">No encryption</option>` + allProtos().map((p) => `<option value="${esc(p)}">${esc(PROTO_LABEL[p] || p)} supported</option>`).join('');
-  $('#fProto').value = cur;
+/** Give a filter list its options, [[value, label]], after `first`, the choice that does not filter. */
+function fillSelect(sel, first, options) {
+  const key = options.map((o) => o.join('\t')).join('\n');
+  if (sel.dataset.options === key) return; // unchanged: leave the list alone, it may be open
+  sel.dataset.options = key;
+  const cur = sel.value;
+  sel.innerHTML = `<option value="">${esc(first)}</option>` + options.map(([v, label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join('');
+  sel.value = options.some(([v]) => v === cur) ? cur : ''; // a choice these results no longer have stops filtering
 }
-fillProtoFilter();
-/** The services of the scan on screen, by name, with "unknown" last. */
-function fillServiceFilter() {
-  const sel = $('#fService'); const cur = sel.value;
-  const names = [...new Set(state.results.map(serviceOf))].sort((a, b) => (a === 'unknown') - (b === 'unknown') || a.localeCompare(b));
-  if (cur && !names.includes(cur)) names.push(cur); // the chosen one stays, also when this scan has none (yet)
-  const key = names.join('\n');
-  if (sel.dataset.names === key) return; // unchanged: leave the list alone, it may be open
-  sel.dataset.names = key;
-  sel.innerHTML = '<option value="">Any service</option>' + names.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
-  sel.value = cur;
+/** The grade, protocol and service filters offer only what the results on screen contain. */
+function fillFilters() {
+  const grades = new Set(); const protos = new Set(); const services = new Set(); let ungraded = false; let plain = false;
+  for (const r of state.results) {
+    if (GRADE_ORDER.includes(r.grade)) grades.add(r.grade); else ungraded = true;
+    for (const p of r.protocolList || []) protos.add(p);
+    if (isPlain(r)) plain = true;
+    services.add(serviceOf(r));
+  }
+  fillSelect($('#fGrade'), 'All grades', [...GRADE_ORDER.filter((g) => grades.has(g)).map((g) => [g, g]), ...(ungraded ? [[NOT_GRADED, 'Not graded']] : [])]);
+  fillSelect($('#fProto'), 'Any protocol', [...(plain ? [[NO_ENC, 'No encryption']] : []), ...allProtos().filter((p) => protos.has(p)).map((p) => [p, `${PROTO_LABEL[p] || p} supported`])]);
+  fillSelect($('#fService'), 'Any service', [...services].sort((a, b) => (a === 'unknown') - (b === 'unknown') || a.localeCompare(b)).map((s) => [s, s])); // by name, "unknown" last
 }
 
-function renderAll() { fillProtoFilter(); fillServiceFilter(); renderSummary(); renderTable(); updateExportLinks(); fillMissingNames(); }
+function renderAll() { fillFilters(); renderSummary(); renderTable(); updateExportLinks(); fillMissingNames(); }
 
 /** Finished scans from before name lookups (or with them pending): look the names up once and save them with the scan. */
 const namesTried = new Set();

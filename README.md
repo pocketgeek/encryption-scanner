@@ -19,7 +19,8 @@ Node's own HTTPS client (cipher analysis never depends on it).
 ## Screenshots
 
 Scan of `www.google.com` on ports 80, 443 and 443/udp (QUIC). The name resolves to eight
-addresses, so the scan found 24 endpoints.
+addresses. On 443 each address presents a different certificate when no server name is
+sent, which gets its own row, so the scan found 32 endpoints.
 
 **Overview:** summary counts, protocol support, grades, the most common findings and
 post-quantum key exchange.
@@ -27,13 +28,14 @@ post-quantum key exchange.
 ![Dashboard overview](docs/screenshots/overview.jpg)
 
 **Results:** one row per endpoint. Columns sort, and the bar above them filters by text,
-grade or protocol, high/critical findings, unencrypted ports, and missing post-quantum key
-exchange. CSV, JSON and PDF exports keep the filters.
+grade, protocol or service (those lists offer only what the scan on screen contains),
+high/critical findings, unencrypted ports, and missing post-quantum key exchange. The PDF
+export keeps the filters; CSV and JSON always contain the whole scan.
 
 ![Results table](docs/screenshots/results.jpg)
 
-**Endpoint details:** click a row to see its findings, HTTP headers, every cipher suite
-accepted for each protocol version, and the certificate chain.
+**Endpoint details:** click a row to see its findings, HTTP headers, the server names
+tried, every cipher suite accepted for each protocol version, and the certificate chain.
 
 ![Endpoint details](docs/screenshots/details.jpg)
 
@@ -138,20 +140,20 @@ Things that work differently in a container:
 
 | Area | Details |
 |---|---|
-| Discovery | TCP connect scan of every target × port, plus UDP probes that only count a port as open when the protocol answers. Targets can be CIDRs, ranges, single IPs, hostnames or IPv6 addresses, with optional ports per target (`host:22,80-90,161/udp,500/udp/ike`) and an exclusion list. Excluded hosts are never connected to, however a scan reaches them: an excluded address is skipped even when a target name resolves to it, an excluded name also excludes every address it resolves to, and it is never sent as a server name. The Probe tab refuses excluded hosts as well. |
+| Discovery | TCP connect scan of every target × port, plus UDP probes that only count a port as open when the protocol answers (WireGuard never answers, so it is listed unless the port is closed). Targets can be CIDRs, ranges, single IPs, hostnames or IPv6 addresses, with optional ports per target (`host:22,80-90,161/udp,500/udp/ike`) and an exclusion list. Excluded hosts are never connected to, however a scan reaches them: an excluded address is skipped even when a target name resolves to it, an excluded name also excludes every address it resolves to, and it is never sent as a server name. The Probe tab refuses excluded hosts as well. |
 | Probe tab | Stand-alone TCP/UDP port scan of one host (common ports, 1–1024, all 65535 or custom). Identifies services by banner, TLS, HTTP and protocol handshakes. UDP ports get protocol-specific payloads (DNS, NTP, SNMP, IKE, IPMI, QUIC, DTLS, OpenVPN, SSDP, …) and are reported open, closed or open\|filtered. Selected ports can be written to the targets as `host:ports`. |
 | TLS detection | Direct TLS, plus STARTTLS for SMTP, IMAP, POP3, FTP, LDAP, XMPP, NNTP, Sieve, PostgreSQL, MySQL and RDP. On unknown ports it detects STARTTLS services from their banner. Some servers refuse every handshake that doesn't name a site they serve (a fatal `unrecognized_name` alert), which hides them from a scan by address. Such an endpoint is retried with the address's reverse-DNS, mDNS or NetBIOS names as SNI and analysed under the first one the server accepts. If none is accepted it is reported as not analysed (grade `?`), not as lacking TLS. |
 | Sites on one address | One address can serve several sites on a TLS port, told apart by the server name (SNI). So on every TLS port the scanner asks for the certificate under each name the address is known by (all of its reverse-DNS names, or its mDNS / NetBIOS name). For a host name target it also asks without a name, as a scan of the address itself would. Each answer that brings a certificate not seen yet is a different site: it gets a full analysis and its own row, marked "found by server name" or "by address, no server name". Names that lead to a certificate already seen cost one handshake and add no row. The details panel lists every name tried and what it led to. Target names and excluded names are left out. This covers TLS over TCP (direct and STARTTLS), not QUIC or DTLS. |
 | Protocols | SSL 2.0 (its own wire format), SSL 3.0, and TLS 1.0, 1.1, 1.2 and 1.3. SSL 1.0 was never released and has no wire format, so nothing can test for it. |
-| Cipher suites | About 350 IANA, legacy and vendor suites, plus all SSL 2.0 cipher kinds, enumerated per protocol. Each suite is rated insecure, weak, acceptable or strong, with the reasons. |
+| Cipher suites | About 370 IANA, legacy and vendor suites, plus all SSL 2.0 cipher kinds, enumerated per protocol. Each suite is rated insecure, weak, acceptable or strong, with the reasons. |
 | Server preference | Whether the server enforces its own cipher order, and what that order is. |
 | Key exchange | DH parameter size, ECDHE curve and RSA-export key size for each suite, and the supported groups and curves for TLS ≤1.2 and TLS 1.3 (TLS 1.3 groups are found through HelloRetryRequest). |
 | Features | Secure renegotiation, TLS_FALLBACK_SCSV, TLS compression (CRIME), heartbeat extension, extended master secret, encrypt-then-MAC, session tickets, OCSP stapling, ALPN, and extension intolerance. |
 | SSH | Banner and software version, SSH-1 support, and every key-exchange, host-key, cipher, MAC and compression algorithm, rated, in server order. Host keys with type, size and SHA256 fingerprint (one real key exchange per key type). Terrapin (CVE-2023-48795) and small group-exchange moduli. |
 | RDP | Security negotiation: Standard RDP Security (RC4), TLS, CredSSP/NLA, early user auth and RDSTLS, and whether NLA is enforced. For legacy Standard RDP Security, the accepted encryption methods (40/56/128-bit RC4, FIPS), the encryption level, and the server key (catches the well-known 512-bit proprietary key). The full TLS analysis also runs over the RDP TLS upgrade. RDP is detected on non-standard ports too. |
-| IPsec IKE (UDP) | IKEv2 IKE_SA_INIT enumeration of encryption, PRF, integrity and DH groups (follows COOKIE and INVALID_KE_PAYLOAD). IKEv1 Main Mode transform sets (encryption/hash/auth/group). IKEv1 Aggressive Mode with PSK (offline PSK cracking). Vendor IDs. UDP 500 by default; add 4500 for NAT-T. |
+| IPsec IKE (UDP) | IKEv2 IKE_SA_INIT enumeration of encryption, PRF, integrity and DH groups (follows COOKIE and INVALID_KE_PAYLOAD). IKEv1 Main Mode transform sets (encryption/hash/auth/group). IKEv1 Aggressive Mode with PSK (offline PSK cracking). Vendor IDs. UDP 500 and 4500 (NAT-T) are in the default UDP port list. |
 | Virtualization | Proxmox VE (8006) and Proxmox Backup Server (8007) web UIs and APIs. VMware ESXi: the authentication daemon on 902 (plaintext banner, then TLS when it says "SSL Required"; flagged high if it doesn't), CIM over HTTPS (5989), and two unencrypted ports, CIM over plain HTTP (5988) and SLP (427, flagged as the ESXiArgs ransomware entry point). vCenter: appliance management (5480), legacy SSO (7444) and syslog over TLS (1514). VMware Horizon: Blast Extreme (22443 TCP, and UDP via DTLS) and PCoIP (4172). All are in the default port list. |
-| DNS | Hostnames are re-resolved at the start of every scan, by a new resolver instance per lookup, sent directly to the upstream DNS servers so local caches (systemd-resolved, nscd) are bypassed. All A/AAAA records are scanned, every connection goes to the resolved IP, and SNI still uses the name. With systemd-resolved, each network's own DNS servers and domains are used automatically (split DNS): names under a VPN's domain go to the VPN's DNS server, short names get the networks' search domains, and reverse lookups ask every network's servers. DNS servers set in the config replace all of this. They are normally tried as one list, so the first server's "not found" is final. With **Ask all DNS servers** ticked (the default), every listed server is asked in parallel: forward lookups use the first server in list order that has an answer, and reverse lookups combine the names from every server that has one. That's useful when a public resolver and a LAN DNS server are listed together. `/etc/hosts` entries are honoured. Every address with results also gets a reverse (PTR) lookup, so endpoints show both the name and the IP: the IP under a host name, the PTR name under an IP (and under a host name whose PTR differs). Reverse names are in the details panel, CSV (`reverse_dns`), PDF and Probe tab; turn them off with the Reverse DNS option. |
+| DNS | Hostnames are re-resolved at the start of every scan, by a new resolver instance per lookup, sent directly to the upstream DNS servers so local caches (systemd-resolved, nscd) are bypassed. All A/AAAA records are scanned, every connection goes to the resolved IP, and SNI still uses the name. With systemd-resolved, each network's own DNS servers and domains are used automatically (split DNS): names under a VPN's domain go to the VPN's DNS server, short names get the networks' search domains, and reverse lookups ask every network's servers. DNS servers set in the config replace all of this. They are normally tried as one list, so the first server's "not found" is final. With **Ask all DNS servers** ticked (the default), every listed server is asked in parallel: forward lookups use the first server in list order that has an answer, and reverse lookups combine the names from every server that has one. That's useful when a public resolver and a LAN DNS server are listed together. `/etc/hosts` entries are honoured. Every address with results also gets a reverse (PTR) lookup, so endpoints show both the name and the IP: the IP under a host name, the PTR name under an IP (and under a host name whose PTR differs). Reverse names are in the details panel, CSV (`names`), PDF and Probe tab; turn them off with the Reverse DNS option. |
 | SMB | SMB1 support, every SMB2/3 dialect, signing enabled vs required (NTLM relay), SMB 3.1.1 encryption ciphers (AES-128/256 CCM/GCM), signing algorithms, compression, and the anonymous NTLM challenge (domain and host names, OS version). Port 139 via NetBIOS. |
 | SQL Server | PRELOGIN encryption mode (off / optional / required / not supported), version and product, TDS 8.0 strict. The full TLS analysis runs inside the TDS packets. |
 | Kerberos | Which encryption types the KDC accepts for the initial login (DES, RC4, AES-SHA1, AES-SHA2), AS-REP roasting exposure, realm and clock skew. |
@@ -164,9 +166,9 @@ Things that work differently in a container:
 | WireGuard | Closed vs open\|filtered only. WireGuard never answers anyone without valid keys and has no cipher negotiation, so it can't be confirmed or rated from outside. |
 | No encryption | Telnet, rlogin/rsh/rexec, FTP/SMTP/IMAP/POP3/LDAP/XMPP/NNTP/Sieve without STARTTLS, PostgreSQL/MySQL without SSL, Redis, MongoDB, and plain HTTP that doesn't redirect to HTTPS. For plain HTTP it follows redirects that stay on the same host over HTTP (3xx, meta refresh and simple script redirects on stub pages, up to 5), then looks for a login. **F (critical):** HTTP Basic authentication, or a password form that submits over HTTP, the same rating as telnet. **C (high):** Digest, NTLM or Negotiate challenges, a password form on an HTTP page that posts to HTTPS (the page can be altered in transit), or a likely script-built login page (by title or login script). HSTS on HTTPS sites. An open port where nothing is recognised is listed with the service `unknown` and no grade, not under the service its port number suggests. |
 | Certificate | Chain, subject, issuer, SANs, validity, key type and size, signature algorithm, self-signed status and hostname match. The chain is validated against the system CA store, Node's bundled roots and any private CAs you add (missing intermediates, unknown roots, bad signatures). On TLS 1.3-only servers the certificate is read by decrypting the handshake. |
-| Post-quantum | Dashboard summary of which endpoints offer hybrid post-quantum key exchange (TLS X25519MLKEM768 and friends, SSH mlkem768x25519 / sntrup761). |
+| Post-quantum | Dashboard summary of which endpoints offer hybrid post-quantum key exchange (TLS X25519MLKEM768 and friends, SSH mlkem768x25519 / sntrup761). The results table has a PQ column (N/A on unencrypted ports) and a filter for endpoints without it. |
 | Changes | Each scan is compared with the previous completed scan of the same targets: changed certificates or SSH host keys, grade drops, new weaknesses, and endpoints that appeared or disappeared. |
-| Findings / grade | DROWN, POODLE, BEAST, SWEET32, FREAK, Logjam, CRIME, RC4, NULL/anon/export ciphers, missing forward secrecy, weak DH, and certificate problems. Each endpoint gets a letter grade (A+ to F); certificate problems are reported separately from the grade. |
+| Findings / grade | DROWN, POODLE, BEAST, SWEET32, FREAK, Logjam, CRIME, RC4, NULL/anon/export ciphers, missing forward secrecy, weak DH, and certificate problems. Each endpoint gets a letter grade (A+ to F); certificate problems are reported separately from the grade. The grade is `?` when encryption was detected but too little could be read to rate it, and an open port where nothing was recognised gets no grade. |
 
 Not included: anything that needs credentials (IKE Phase 2/ESP proposals, SNMPv3 auth/priv algorithms, per-share SMB encryption,
 LDAP signing/channel binding, RADIUS), RDP CredSSP/NTLM details, and active vulnerability exploitation tests (Heartbleed memory
@@ -179,7 +181,8 @@ The Results tab can export each scan as CSV, as JSON (everything, including full
 protocol and grade charts, the most common findings, the changes since the previous scan, the endpoint table and
 a section per endpoint with its findings, weak algorithms, certificate and SSH host keys. The JSON export and
 CSV are also available at `/api/scans/<id>.json` and `.csv`; the PDF is at `/api/scans/<id>.pdf`, which takes the
-filters as `?q=&grade=&proto=&issues=1&nontls=1`.
+filters as `?q=&grade=&proto=&service=&issues=1&nontls=0&nopq=1` (`grade=__none` selects endpoints without a
+grade, `proto=__none` those without encryption, and `nontls=0` hides unencrypted ports).
 
 The PDF is written by the app itself (`src/pdf.js`, `src/ttf.js`, `src/shape.js`), with no browser or external tools.
 Text uses the bundled DejaVu Sans fonts in `fonts/` (Latin, Greek, Cyrillic, Hebrew, Arabic and symbols; licence in
