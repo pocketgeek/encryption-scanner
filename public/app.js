@@ -490,12 +490,23 @@ function setStatus(s) {
   $('#btnStart').disabled = !!running;
   if (!running) { stopping = false; $('#btnStop').textContent = 'Stop'; }
   $('#btnStop').disabled = !running || stopping;
-  let pct = 0; let txt = '';
-  if (s && s.phase === 'discovery') { pct = (s.discovery.done / Math.max(1, s.discovery.total)) * 30; txt = `Port discovery ${s.discovery.done}/${s.discovery.total} · ${s.discovery.open} open${s.analysis.total ? ` · analysed ${s.analysis.done}/${s.analysis.total}` : ''}`; }
-  else if (s && s.phase === 'analysis') { pct = 30 + (s.analysis.done / Math.max(1, s.analysis.total)) * 70; txt = `Analysis ${s.analysis.done}/${s.analysis.total}`; }
-  else if (s && s.finishedAt) { pct = 100; txt = `Finished ${new Date(s.finishedAt).toLocaleString()}`; }
-  $('#progressBar').style.width = `${pct}%`;
-  $('#progressText').textContent = txt;
+  // Two bars. Analysis runs alongside discovery, so until discovery is over its total still grows
+  const d = s?.discovery || { done: 0, total: 0, open: 0 }; const a = s?.analysis || { done: 0, total: 0 };
+  const num = (n) => n.toLocaleString();
+  const completed = s?.status === 'completed';
+  const discovered = completed || (d.total > 0 && d.done >= d.total);
+  setBar('discovery', d, discovered, !s ? '' : !d.total ? (running ? 'resolving targets…' : '') : `${num(d.done)} / ${num(d.total)} · ${num(d.open)} open`);
+  setBar('analysis', a, completed, !s ? '' : a.total ? `${num(a.done)} / ${num(a.total)}${running && !discovered ? ' so far' : ''}` : completed ? 'no open ports' : running ? 'waiting for open ports' : '');
+  $('#progressText').textContent = s?.finishedAt ? `${completed ? 'Finished' : 'Ended'} ${new Date(s.finishedAt).toLocaleString()}` : '';
+}
+/** One phase's bar: filled to done/total, green once the phase is complete. A stopped scan's bars stay where they were. */
+function setBar(phase, { done, total }, complete, text) {
+  const pct = complete ? 100 : total ? Math.min(100, (done / total) * 100) : 0;
+  const bar = $(`#${phase}Bar`);
+  bar.firstElementChild.style.width = `${pct}%`;
+  bar.classList.toggle('complete', complete);
+  bar.setAttribute('aria-valuenow', Math.floor(pct)); bar.setAttribute('aria-valuetext', text);
+  $(`#${phase}Text`).textContent = text;
 }
 
 $('#btnStart').addEventListener('click', async () => {

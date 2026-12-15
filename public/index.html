@@ -11,7 +11,14 @@
   <div class="brand">Encryption Scanner</div>
   <div class="scanstate">
     <span id="statusPill" class="pill">idle</span>
-    <div class="progress"><div id="progressBar"></div></div>
+    <div class="phases">
+      <span id="discoveryLabel">Port discovery</span>
+      <div class="progress" id="discoveryBar" role="progressbar" aria-labelledby="discoveryLabel" aria-valuemin="0" aria-valuemax="100"><div></div></div>
+      <span id="discoveryText" class="muted"></span>
+      <span id="analysisLabel">Port analysis</span>
+      <div class="progress" id="analysisBar" role="progressbar" aria-labelledby="analysisLabel" aria-valuemin="0" aria-valuemax="100"><div></div></div>
+      <span id="analysisText" class="muted"></span>
+    </div>
     <span id="progressText" class="muted"></span>
   </div>
   <div class="actions">
