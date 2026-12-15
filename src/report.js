@@ -25,6 +25,27 @@ function altNames(r) {
   return [...(r.ip && r.ip !== displayName(r) ? [r.ip] : []), ...p.slice(0, 2), ...(p.length > 2 ? [`+${p.length - 2} more`] : [])];
 }
 
+const natural = new Intl.Collator('en', { numeric: true, sensitivity: 'base' }).compare; // "host2" before "host10", 10.0.0.2 before 10.0.0.10
+/** The address all of a host's endpoints share, whichever name each was scanned under. */
+const hostKey = (r) => r.ip || r.host || '';
+/**
+ * Endpoints in host order: every host's endpoints together, hosts by name, or by address when
+ * they have no name (numbers sort before letters, so those come first). A name on several
+ * addresses lists them in address order. Within a host: endpoints scanned under a name before
+ * those scanned by the bare address, then by port, TCP before UDP.
+ */
+function byHost(results) {
+  const nameOf = (r) => { const n = displayName(r); return n && !isIpText(n) ? n : null; };
+  const label = new Map(); // address -> the name the host is listed under: the first of its names
+  for (const r of results) { const n = nameOf(r); if (n && (!label.has(hostKey(r)) || natural(n, label.get(hostKey(r))) < 0)) label.set(hostKey(r), n); }
+  const listed = (r) => label.get(hostKey(r)) || hostKey(r);
+  return results.slice().sort((a, b) => natural(listed(a), listed(b)) || natural(hostKey(a), hostKey(b))
+    || (nameOf(a) ? 0 : 1) - (nameOf(b) ? 0 : 1) || natural(String(displayName(a)), String(displayName(b)))
+    || a.port - b.port || (a.transport === 'udp' ? 1 : 0) - (b.transport === 'udp' ? 1 : 0));
+}
+/** How the scanner came to an endpoint that was not itself a target. */
+const FOUND = { name: 'found by server name', address: 'by address, no server name' };
+
 /** A change's endpoint: the hostname (from the results when the scan was by IP) over the address. */
 function changeEndpointCell(c, results) {
   const m = String(c.endpoint || '').match(/^(.+?)(?: \((.+)\))?:(\d+)(\/udp)?$/);
@@ -92,8 +113,7 @@ const when = (t) => (t ? new Date(t).toLocaleString() : '-');
 /** Build the PDF. scan: stored scan document; opts.filters: dashboard filter values. */
 function reportPDF(scan, opts = {}) {
   const all = scan.results || [];
-  const rs = applyFilters(all, opts.filters).sort((a, b) => worstSev(b) - worstSev(a)
-    || GRADE_ORDER.indexOf(b.grade) - GRADE_ORDER.indexOf(a.grade) || String(a.host).localeCompare(String(b.host)) || a.port - b.port);
+  const rs = byHost(applyFilters(all, opts.filters)); // the endpoint table and the details both follow this order
   const doc = new Doc({ footer: (p, n) => `Encryption Scanner report · scan ${scan.id} · page ${p} of ${n}` });
   const M = doc.M;
 
@@ -153,21 +173,22 @@ function reportPDF(scan, opts = {}) {
   // ---- endpoint summary ----
   const tagWidth = doc.measure('CRITICAL', 'F2', TAG_SIZE) + 10; // every finding starts at the same place, after the widest severity
   // widths in points, sized for what the columns usually hold ("22443/udp", "no encryption", "2027-02-22 · trusted"); the findings get the rest
-  doc.table([{ title: 'Host / IP', width: 92 }, { title: 'Port', width: 50 }, { title: 'Service', width: 46 }, { title: 'Grade', width: 34 },
+  doc.table([{ title: 'Host / IP', width: 100, merge: true }, { title: 'Port', width: 50 }, { title: 'Service', width: 46 }, { title: 'Grade', width: 34 },
     { title: 'Protocols', width: 69 }, { title: 'Certificate', width: 79 }, { title: 'Findings', width: 1 }],
   rs.map((r) => {
     const leaf = r.cert?.chain?.[0];
     // every finding by name, with its severity in front, most severe first
     const found = (r.findings || []).filter(reported).sort((a, b) => SEV_RANK[b.severity] - SEV_RANK[a.severity])
       .map((x) => ({ text: x.title, size: 7.5, tag: { text: x.severity.toUpperCase(), bg: SEV_COLOR[x.severity] || '#777777', width: tagWidth } }));
-    return [
-      { lines: [{ text: displayName(r) }, ...altNames(r).map((n) => ({ text: n, color: '#666666', size: 7 }))] },
+    // one group per host: its name is shown once, on its first endpoint
+    return { group: hostKey(r), cells: [
+      { lines: [{ text: displayName(r) }, ...[...altNames(r), ...(FOUND[r.found] ? [FOUND[r.found]] : [])].map((n) => ({ text: n, color: '#666666', size: 7 }))] },
       portLabel(r), r.service || '',
       isEnc(r) || r.grade ? gradeCell(r.grade) : r.error ? { text: 'error', color: SEV_COLOR.critical } : '-',
       { lines: [...((r.protocolList || []).length ? [{ text: r.protocolList.join(', ') }] : []), ...(!isEnc(r) && r.plaintext ? [r.http?.redirectsToHttps ? { text: 'redirects to HTTPS', color: '#555555' } : { text: 'no encryption', color: SEV_COLOR.critical, font: 'F2' }] : [])] },
       leaf ? { lines: [{ text: leaf.subject?.CN || leaf.subject?.text || '' }, { text: `${String(leaf.notAfter || '').slice(0, 10)} · ${r.cert.trust?.status || ''}`, color: '#666666', size: 7 }] } : '',
       found.length ? { lines: found } : r.error ? { text: r.error, color: '#666666', size: 7 } : '-',
-    ];
+    ] };
   }), { zebra: true, heading: 'Endpoints' });
 
   // ---- endpoint details ----
@@ -211,4 +232,4 @@ function reportPDF(scan, opts = {}) {
   return doc.toBuffer({ title: `Encryption Scanner report ${scan.id}`, author: 'Encryption Scanner' });
 }
 
-module.exports = { reportPDF, applyFilters, findingSummary };
+module.exports = { reportPDF, applyFilters, findingSummary, byHost };

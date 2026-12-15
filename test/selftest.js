@@ -276,6 +276,37 @@ t('PDF report: the findings list is complete, and table cells can carry a severi
   assert.equal(fits.pages.length, 1, 'no page break when it all fits');
 });
 
+t('PDF report: endpoints are grouped by host, and hosts sorted by name or address', () => {
+  const { Doc } = require('../src/pdf');
+  const { byHost, reportPDF } = require('../src/report');
+  const row = (host, ip, port, over = {}) => ({ host, ip, port, transport: 'tcp', findings: [], ...over });
+  const rows = [
+    row('10.0.0.10', '10.0.0.10', 443), row('zeta.example', '10.0.0.5', 443), row('10.0.0.2', '10.0.0.2', 22),
+    row('10.0.0.5', '10.0.0.5', 443, { found: 'address' }), row('zeta.example', '10.0.0.5', 80), row('zeta.example', '10.0.0.5', 443, { transport: 'udp' }),
+    row('10.0.0.7', '10.0.0.7', 8443, { ptr: ['Alpha.example'] }), row('10.0.0.7', '10.0.0.7', 22, { ptr: ['Alpha.example'] }),
+    row('multi.example', '10.0.0.30', 443), row('multi.example', '10.0.0.4', 443), row('host10.example', '10.0.0.40', 80), row('host2.example', '10.0.0.41', 80),
+  ];
+  assert.deepEqual(byHost(rows).map((r) => `${r.host}@${r.ip}:${r.port}${r.transport === 'udp' ? '/udp' : ''}`), [
+    '10.0.0.2@10.0.0.2:22', '10.0.0.10@10.0.0.10:443', // no name: by address, in number order, ahead of the names
+    '10.0.0.7@10.0.0.7:22', '10.0.0.7@10.0.0.7:8443', // listed under its reverse name, Alpha.example; ports in number order
+    'host2.example@10.0.0.41:80', 'host10.example@10.0.0.40:80',
+    'multi.example@10.0.0.4:443', 'multi.example@10.0.0.30:443', // one name on two addresses, in address order
+    'zeta.example@10.0.0.5:80', 'zeta.example@10.0.0.5:443', 'zeta.example@10.0.0.5:443/udp', '10.0.0.5@10.0.0.5:443', // scanned by address: still with its host
+  ]);
+  assert.equal(rows[0].host, '10.0.0.10', 'the results themselves keep their order');
+  assert(reportPDF({ id: 't', status: 'completed', results: rows }, { filters: {} }).toString('latin1').startsWith('%PDF-'));
+  // in a table, a value the rows of a group repeat is drawn once, and again where the group continues on a new page
+  const draw = (merge, startY) => {
+    const d = new Doc({ embedFonts: false }); if (startY) d.y = startY(d);
+    d.table([{ title: 'Host', width: 100, merge }, { title: 'Port', width: 1 }], [['one', '22'], ['one', '80'], ['one', '443'], ['two', '22']].map(([h, p]) => ({ group: h, cells: [h, p] })));
+    return d;
+  };
+  const count = (d, text) => d.pages.map((ops) => ops.join('\n')).join('\n').split(`(${text})`).length - 1;
+  assert.equal(count(draw(false), 'one'), 3); assert.equal(count(draw(true), 'one'), 1); assert.equal(count(draw(true), 'two'), 1); assert.equal(count(draw(true), '443'), 1);
+  const split = draw(true, (d) => d.bottom - 60); // room for the titles and two rows, so the third "one" row starts a page
+  assert.equal(split.pages.length, 2); assert.equal(count(split, 'one'), 2, 'shown again at the top of the new page');
+});
+
 t('PDF fonts: embedded subset TrueType with ToUnicode; bidi and OpenType shaping; standard-font fallback', () => {
   const { Doc } = require('../src/pdf');
   const { TrueTypeFont, loadFont } = require('../src/ttf');

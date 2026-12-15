@@ -180,7 +180,8 @@ The Results tab can export each scan as CSV, as JSON (everything, including full
 (**Save PDF**). The PDF honours the search and filters currently set in the dashboard. It contains the summary,
 protocol and grade charts, a list of all findings with the number of endpoints each affects, the changes since the
 previous scan, the endpoint table (each endpoint with its findings and their severity) and a section per endpoint
-with its findings explained, weak algorithms, certificate and SSH host keys. The JSON export and
+with its findings explained, weak algorithms, certificate and SSH host keys. Endpoints are grouped by host and
+the hosts sorted by name, or by address when they have no name. The JSON export and
 CSV are also available at `/api/scans/<id>.json` and `.csv`; the PDF is at `/api/scans/<id>.pdf`, which takes the
 filters as `?q=&grade=&proto=&service=&issues=1&nontls=0&nopq=1` (`grade=__none` selects endpoints without a
 grade, `proto=__none` those without encryption, and `nontls=0` hides unencrypted ports).

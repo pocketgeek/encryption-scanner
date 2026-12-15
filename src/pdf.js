@@ -304,6 +304,9 @@ class Doc {
    * included, starts `width` further right, so tagged lines of one cell line up.
    * heading: a section heading for the table. It is kept with the column titles and the first
    * row, so none of them is left alone at the foot of a page.
+   * A row can also be { cells, group }: consecutive rows with the same group belong together.
+   * They share their shading, a stronger line closes the group, and a column marked
+   * { merge: true } shows a value they repeat once, and again at the top of a new page.
    */
   table(columns, rows, { size = 8, headerBg = '#eeeeee', zebra = false, heading = null } = {}) {
     const total = this.contentWidth;
@@ -332,19 +335,26 @@ class Doc {
       }
       return out.length ? out : [{ text: '' }];
     };
-    const laidOut = rows.map((row) => row.map(cellLines));
-    const rowHeight = (cells) => Math.max(...cells.map((ls) => ls.length)) * lh + 2 * pad;
+    const items = rows.map((row) => (Array.isArray(row) ? { cells: row } : row));
+    const laidOut = items.map((it) => it.cells.map(cellLines));
+    const grouped = items.some((it) => it.group !== undefined);
+    const continues = (ri) => grouped && ri > 0 && items[ri].group === items[ri - 1].group; // same group as the row above
+    const repeats = items.map((it, ri) => columns.map((c, i) => !!c.merge && continues(ri) && JSON.stringify(it.cells[i]) === JSON.stringify(items[ri - 1].cells[i])));
+    const rowHeight = (cells, skip) => Math.max(1, ...cells.map((ls, i) => (skip && skip[i] ? 0 : ls.length))) * lh + 2 * pad;
     // room for the heading (as heading() takes it), the column titles and the first row, or at least three lines
     this.need((heading ? 30 : 0) + lh + 2 * pad + Math.max(laidOut.length ? rowHeight(laidOut[0]) : 0, lh * 2));
     if (heading) this.heading(heading);
     header();
+    let band = 0; // rows, or groups of rows, so far: every other one is shaded
     laidOut.forEach((cells, ri) => {
-      const h = rowHeight(cells);
-      if (this.need(h)) header();
-      if (zebra && ri % 2) this.rect(this.M, this.y, total, h, '#fafafa');
+      if (ri > 0 && !continues(ri)) band++;
+      let skip = repeats[ri];
+      let h = rowHeight(cells, skip);
+      if (this.need(h)) { header(); skip = null; h = rowHeight(cells); } // new page: show repeated values again
+      if (zebra && band % 2) this.rect(this.M, this.y, total, h, '#fafafa');
       let x = this.M;
       cells.forEach((ls, i) => {
-        ls.forEach((l, k) => {
+        if (!(skip && skip[i])) ls.forEach((l, k) => {
           const yy = this.y + pad + k * lh;
           if (l.badgeLine) { this.badge(l.text, x + pad, yy, { bg: l.badge, size: size - 0.5 }); return; }
           let tx = x + pad;
@@ -362,7 +372,8 @@ class Doc {
         x += widths[i];
       });
       this.y += h;
-      this.line(this.M, this.y, this.M + total, this.y, '#e2e2e2', 0.4);
+      const closes = grouped && (ri === laidOut.length - 1 || items[ri + 1].group !== items[ri].group);
+      this.line(this.M, this.y, this.M + total, this.y, closes ? '#b0b0b0' : '#e2e2e2', closes ? 0.8 : 0.4);
     });
     this.y += 6;
   }
