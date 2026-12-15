@@ -18,7 +18,11 @@ const DEFAULT_CONFIG = {
     // NAS. Synology DSM: web UI, WebDAV, Drive, Hyper Backup Vault, Active Backup, Surveillance Station, Virtual Machine
     // Manager (libvirt). TrueNAS: WebDAV, S3. Unraid: VM consoles over WebSocket (57xx). And the storage services they
     // share: rsync, rpcbind, NFS, iSCSI, AFP, UPS servers (NUT, apcupsd).
-    + '5000, 5001, 5005, 5006, 6690, 6281, 5510, 9900, 9901, 16509, 16514, 8081, 9000, 9001, 5700-5703, 873, 111, 2049, 3260, 548, 3493, 3551',
+    + '5000, 5001, 5005, 5006, 6690, 6281, 5510, 9900, 9901, 16509, 16514, 8081, 9000, 9001, 5700-5703, 873, 111, 2049, 3260, 548, 3493, 3551, '
+    // IP cameras and recorders: RTSP (and its alternates, RTSP over TLS, UniFi Protect), RTMP, web and ONVIF ports
+    // beyond 80/443/8080 (81, 8000, 8899, 2020), and the private ports of Dahua (37777; also 5000)
+    // and XMEye/Sofia firmware (34567). Reolink's is 9000, listed above.
+    + '554, 8554, 10554, 322, 7441, 7447, 1935, 81, 8000, 8899, 2020, 37777, 34567',
   // UDP endpoints: a port counts as open only when the protocol answers
   udpPorts: '500/ike, 4500/ike, 623/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls',
   modules: { smb: true, mssql: true, kerberos: true, vnc: true, pptp: true, openvpn: true, ipmi: true, snmp: true, dtls: true, quic: true, wireguard: true },

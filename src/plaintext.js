@@ -26,7 +26,7 @@ const PLAINTEXT = {
   'vmware-authd': ['high', 'VMware authd without SSL', 'The ESXi authentication daemon (console, NFC file copies) accepts logins in plaintext. Require SSL.'],
   slp: ['high', 'SLP (Service Location Protocol) exposed', 'Unauthenticated plaintext service discovery. On VMware ESXi it was the entry point for the ESXiArgs ransomware (CVE-2021-21974, CVE-2020-3992); disable slpd unless it is needed.'],
   wbem: ['medium', 'CIM/WBEM over plain HTTP', 'Hardware management (CIM-XML) requests and credentials in plaintext. Use 5989 (HTTPS) and disable 5988.'],
-  // Storage and management services of NAS systems. All but rsync are named only when a probe confirms them (plainprobes.js).
+  // Storage and management services of NAS systems. Named only when a probe confirms them (plainprobes.js).
   rsync: ['high', 'rsync daemon without encryption', 'Files are sent in plaintext, and module passwords are protected only by a weak challenge hash that can be cracked offline. Run rsync over SSH instead.'],
   nfs: ['high', 'NFS without transport encryption', 'File contents travel in plaintext, and with the usual AUTH_SYS security the server trusts whatever user ID the client claims. Keep NFS on a trusted storage network, or require Kerberos privacy (krb5p) or RPC-with-TLS on every export.'],
   rpcbind: ['low', 'RPC portmapper (rpcbind) reachable', 'Tells anyone which RPC services the host runs (NFS, mountd, lock manager) and on which ports. Reachable from the internet it is also abused for amplification attacks. Limit it to the hosts that mount shares.'],
@@ -35,6 +35,12 @@ const PLAINTEXT = {
   nut: ['medium', 'Network UPS Tools without TLS', 'UPS status is readable by anyone, and monitoring logins are sent in plaintext; a login can order a shutdown. Limit the UPS server to the hosts that need it, or configure a certificate for STARTTLS.'],
   apcupsd: ['low', 'apcupsd status server reachable', 'UPS model, serial number, load and event history are readable by anyone, in plaintext and without a login. Limit it to the hosts that need it.'],
   libvirt: ['high', 'libvirt over plain TCP', 'Hypervisor management (virtual machines, their disks and consoles) without transport encryption. Use the TLS port (16514) or SSH.'],
+  // IP cameras and video recorders, named only when a probe confirms them (plainprobes.js)
+  rtsp: ['high', 'RTSP without encryption', 'Video and audio are sent unencrypted, and the login can be captured: read directly with Basic authentication, cracked offline with Digest. Use RTSP over TLS (RTSPS/SRTP) where the camera supports it, and keep cameras on a network of their own.'],
+  rtmp: ['high', 'RTMP without encryption', 'The video stream and its stream key or login travel in plaintext. Use RTMPS.'],
+  dahua: ['high', 'Dahua private protocol without encryption', 'The port the vendor\'s apps and recorders use (Dahua, Amcrest and other rebrands): video is unencrypted, the login is protected only by a weak hash, and the port has a long history of authentication-bypass flaws. Keep it off untrusted networks and the firmware current.'],
+  dhip: ['high', 'Dahua DHIP without encryption', 'Device management of Dahua and Amcrest cameras in plain JSON: settings and commands are readable on the network, and the login is protected only by an MD5 challenge that can be cracked offline. Keep it off untrusted networks.'],
+  reolink: ['medium', 'Reolink private protocol without TLS', 'The port the Reolink app and recorders use has an encryption of its own instead of TLS: the camera does not prove its identity, and the key comes from the password and a nonce that is sent readable, so a captured login can be cracked offline. Keep it off untrusted networks and use a long password.'],
   http: null, // handled by checkHTTP
 };
 
@@ -43,7 +49,13 @@ const PORT_SERVICE = { 23: 'telnet', 513: 'rlogin', 514: 'rsh', 512: 'rexec', 63
   427: 'slp', 5988: 'wbem',
   // NAS: Synology DSM (5000), WebDAV (5005) and Surveillance Station (9900) over HTTP; TrueNAS S3 API and console (9000, 9001)
   5000: 'http', 5005: 'http', 9900: 'http', 9000: 'http', 9001: 'http',
-  2049: 'nfs', 111: 'rpcbind', 3260: 'iscsi', 548: 'afp', 3493: 'nut', 3551: 'apcupsd', 16509: 'libvirt' };
+  873: 'rsync', 2049: 'nfs', 111: 'rpcbind', 3260: 'iscsi', 548: 'afp', 3493: 'nut', 3551: 'apcupsd', 16509: 'libvirt',
+  // IP cameras: RTSP (554, alternates 8554 and 10554, UniFi Protect 7447), RTMP, the Dahua private protocol,
+  // and ONVIF over HTTP where it is not on 80 or 8000 (TP-Link Tapo 2020, generic firmware 8899)
+  554: 'rtsp', 8554: 'rtsp', 10554: 'rtsp', 7447: 'rtsp', 1935: 'rtmp', 37777: 'dahua', 2020: 'http', 8899: 'http' };
+
+// Ports that cameras share with web servers: asked for this protocol when no HTTP answers
+const SECOND_SERVICE = { 5000: 'dhip', 9000: 'reolink' };
 
 /** Identify a plaintext service from its port, hint and first bytes. */
 function identify(port, known, bannerBuf) {
@@ -68,13 +80,14 @@ function plaintextFindings(service) {
 
 const MAX_BODY = 256 * 1024;
 
-/** One plain-HTTP GET on a new connection: { status, head, headers: {name: [values]}, body } or { error }. */
-async function httpGet(target, path) {
+/** One plain-HTTP GET (or POST of `post`: { type, body }) on a new connection: { status, headers: {name: [values]}, body } or { error }. */
+async function httpGet(target, path, post) {
   let io;
   try {
     const sock = await connect(target.ip || target.host, target.port, target.connectTimeout || 5000, target.connectRetries ?? 0, target.stats);
     io = new IO(sock, target.readTimeout || 6000);
-    io.write(`GET ${path} HTTP/1.1\r\nHost: ${hostHeader(target)}\r\nUser-Agent: encryption-scanner\r\nAccept: text/html,*/*\r\nConnection: close\r\n\r\n`);
+    const entity = post ? `Content-Type: ${post.type}\r\nContent-Length: ${Buffer.byteLength(post.body)}\r\n` : '';
+    io.write(Buffer.from(`${post ? 'POST' : 'GET'} ${path} HTTP/1.1\r\nHost: ${hostHeader(target)}\r\nUser-Agent: encryption-scanner\r\nAccept: ${post ? '*/*' : 'text/html,*/*'}\r\n${entity}Connection: close\r\n\r\n${post ? post.body : ''}`));
     // Stop at the end of the body when its length is known, instead of waiting for the close
     const complete = (d) => {
       const t = d.toString('latin1'); const i = t.indexOf('\r\n\r\n');
@@ -84,7 +97,7 @@ async function httpGet(target, path) {
       const cl = head.match(/\r\ncontent-length:\s*(\d+)/i);
       if (cl) return bodyLen >= Number(cl[1]) || bodyLen > MAX_BODY;
       if (/\r\ntransfer-encoding:\s*chunked/i.test(head) && /\r\n0\r\n\r\n$/.test(t)) return true;
-      return /<\/html>/i.test(t.slice(i)) || bodyLen > MAX_BODY;
+      return /<\/html>|<\/(\w+:)?Envelope>\s*$/i.test(t.slice(i)) || bodyLen > MAX_BODY;
     };
     const r = await io.read(complete, target.readTimeout || 6000);
     const t = r.data.toString('latin1'); const i = t.indexOf('\r\n\r\n');
@@ -223,6 +236,36 @@ function httpFindings(h) {
 }
 
 /**
+ * ONVIF, the management interface of IP cameras and recorders, at its fixed path. Asks for
+ * the clock, which the standard has every device answer without a login, then for the
+ * device information, which needs one. Resolves to null when the port is not ONVIF, else to
+ * { open, manufacturer, model, firmware }: `open` when the second request was answered too.
+ */
+async function checkONVIF(target) {
+  const call = (name) => httpGet(target, '/onvif/device_service', { type: 'application/soap+xml; charset=utf-8',
+    body: `<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><${name} xmlns="http://www.onvif.org/ver10/device/wsdl"/></s:Body></s:Envelope>` });
+  const clock = await call('GetSystemDateAndTime');
+  if (clock.error || !/GetSystemDateAndTimeResponse/.test(clock.body)) return null;
+  const info = await call('GetDeviceInformation');
+  const open = !info.error && /GetDeviceInformationResponse/.test(info.body);
+  const tag = (n) => (open && (info.body.match(new RegExp(`<(?:[\\w-]+:)?${n}>([^<]{1,80})<`)) || [])[1] || '').trim() || null;
+  return { open, manufacturer: tag('Manufacturer'), model: tag('Model'), firmware: tag('FirmwareVersion') };
+}
+
+function onvifBanner(o) {
+  const device = [o.manufacturer, o.model].filter(Boolean).join(' ');
+  return `ONVIF device service${device ? `: ${device}` : ''}${o.firmware ? ` (firmware ${o.firmware})` : ''}${o.open ? '; answers without a login' : ''}`.slice(0, 300);
+}
+
+function onvifFindings(o) {
+  const out = [{ severity: 'high', category: 'plaintext', title: 'ONVIF camera control over plain HTTP',
+    detail: 'The ONVIF device service (/onvif/device_service) is reachable without TLS. ONVIF logins (WS-UsernameToken or HTTP Digest) can be captured and cracked offline, and commands, settings and stream addresses travel in plaintext. Use ONVIF over HTTPS, and keep cameras on a network of their own.' }];
+  if (o.open) out.push({ severity: 'high', category: 'authentication', title: 'ONVIF answers device queries without a login',
+    detail: 'The device returned its make, model and firmware version to a request without credentials, which the ONVIF standard reserves for logged-in users. ONVIF authentication is switched off or not enforced; stream addresses and settings may be open the same way.' });
+  return out;
+}
+
+/**
  * HTTPS: fetch the response headers to read Strict-Transport-Security.
  * Uses Node's TLS here only to read an HTTP header (cipher analysis is done by the scanner's own TLS code).
  */
@@ -252,4 +295,4 @@ function hstsFindings(h) {
   return [];
 }
 
-module.exports = { identify, plaintextFindings, checkHTTP, httpFindings, authChallenge, loginForm, clientRedirect, checkHSTS, hstsFindings, PORT_SERVICE, PLAINTEXT };
+module.exports = { identify, plaintextFindings, checkHTTP, httpFindings, checkONVIF, onvifBanner, onvifFindings, authChallenge, loginForm, clientRedirect, checkHSTS, hstsFindings, PORT_SERVICE, SECOND_SERVICE, PLAINTEXT };

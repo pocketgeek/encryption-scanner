@@ -21,6 +21,7 @@ const DEFAULT_SERVICES = {
   5001: 'https', 5006: 'https', 9901: 'https',        // Synology DSM, WebDAV and Surveillance Station over HTTPS
   8081: 'https',                                      // TrueNAS WebDAV over HTTPS
   3493: 'nut', 16514: 'libvirt-tls',                  // Network UPS Tools (STARTTLS), libvirt over TLS (Synology Virtual Machine Manager)
+  322: 'rtsps', 7441: 'rtsps',                        // IP cameras: RTSP over TLS (UniFi Protect on 7441)
 };
 
 // Which services need a STARTTLS preamble (others are direct TLS).

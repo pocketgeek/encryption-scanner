@@ -1,12 +1,16 @@
 'use strict';
 // Probes that confirm an unencrypted service whose client speaks first, so an open port is
-// named by what answers on it and not by its number: NFS and rpcbind (ONC RPC), iSCSI, AFP,
-// Network UPS Tools, apcupsd and libvirt. These are the storage and management ports of
-// NAS systems (Synology DSM, TrueNAS, Unraid). Each probe sends one harmless request (an
+// named by what answers on it and not by its number: rsync, NFS and rpcbind (ONC RPC), iSCSI, AFP,
+// Network UPS Tools, apcupsd and libvirt, the storage and management ports of NAS systems
+// (Synology DSM, TrueNAS, Unraid); and RTSP, RTMP and the private protocols of Dahua and
+// Reolink, the video ports of IP cameras and recorders. Each probe sends one harmless request (an
 // RPC NULL call, a status query, the first step of a discovery login) and never
 // credentials. It resolves to null when the answer is not the protocol's, else to
-// { banner, findings? }: what answered, and findings beyond "no encryption".
+// { banner, findings?, note? }: what answered, findings beyond "no encryption", and what to
+// say in place of "No encryption offered".
+const crypto = require('crypto');
 const { connect, IO } = require('./tls/conn');
+const { authChallenge } = require('./plaintext');
 
 /** One request on a new connection; resolves to what came back (empty when nothing did). */
 async function exchange(target, request, complete, timeout = 4000) {
@@ -121,6 +125,16 @@ async function afp(target) {
   return { banner: `AFP server "${str(10)}"${machine ? ` (${machine})` : ''}: ${versions.join(', ')}${uams.length ? `; logins: ${uams.join(', ')}` : ''}`.slice(0, 300), findings };
 }
 
+/**
+ * rsync daemon: both sides greet with their protocol version. Most daemons do so at once, some
+ * (Synology's) only after the client has. No module is asked for.
+ */
+async function rsync(target) {
+  const d = await exchange(target, '@RSYNCD: 31.0\n', (b) => b.includes(0x0a));
+  const line = d.toString('latin1').split(/\r?\n/)[0];
+  return /^@RSYNCD: \d/.test(line) ? { banner: line.slice(0, 200) } : null;
+}
+
 /** Network UPS Tools (upsd): VER needs no login. */
 async function nut(target) {
   const d = await exchange(target, 'VER\n', (b) => b.includes(0x0a));
@@ -151,6 +165,130 @@ async function libvirt(target) {
   return { banner: `libvirt daemon over plain TCP${names.length ? `; authentication: ${names.join(', ')}` : ''}`, findings };
 }
 
-const PROBES = { nfs, rpcbind, iscsi, afp, nut, apcupsd, libvirt };
+// ---- IP cameras and video recorders ----
+// Where the common makes serve their first stream: Hikvision, Dahua/Amcrest, Reolink, TP-Link Tapo, Axis, and generic firmware
+const RTSP_PATHS = ['/', '/Streaming/Channels/101', '/cam/realmonitor?channel=1&subtype=0', '/h264Preview_01_main', '/stream1', '/axis-media/media.amp', '/live/ch00_0', '/11', '/onvif1'];
+
+/**
+ * RTSP (RFC 2326): OPTIONS names the server; DESCRIBE, without credentials, on the root and the
+ * usual stream paths tells whether a stream is described to anyone and which logins are asked
+ * for. Nothing is played, and no username or password is ever sent.
+ */
+async function rtsp(target) {
+  const addr = target.ip || target.host;
+  const base = `rtsp://${addr.includes(':') ? `[${addr}]` : addr}:${target.port}`;
+  const timeout = Math.min(4000, target.readTimeout || 6000);
+  const complete = (b) => {
+    const t = b.toString('latin1'); const i = t.indexOf('\r\n\r\n');
+    if (i < 0) return b.length > 65536;
+    return b.length >= i + 4 + Number((t.slice(0, i).match(/\r\ncontent-length:\s*(\d+)/i) || [])[1] || 0);
+  };
+  let io = null; let cseq = 0; let connects = 0;
+  const ask = async (method, url) => {
+    let t = '';
+    for (let attempt = 0; attempt < 2 && !t; attempt++) { // a server may close after each reply: ask again on a new connection
+      const reused = io && !io.closed;
+      if (!reused) {
+        if (io) io.close();
+        io = null;
+        if (++connects > RTSP_PATHS.length + 3) return null;
+        io = new IO(await connect(addr, target.port, target.connectTimeout || 5000, target.connectRetries ?? 0, target.stats), target.readTimeout || 6000);
+      }
+      io.write(`${method} ${url} RTSP/1.0\r\nCSeq: ${++cseq}\r\nUser-Agent: encryption-scanner\r\n${method === 'DESCRIBE' ? 'Accept: application/sdp\r\n' : ''}\r\n`);
+      const r = await io.read(complete, timeout);
+      t = r.data.toString('latin1');
+      if (!t && reused && r.reason !== 'timeout') { io.close(); io = null; } else break;
+    }
+    const m = t.match(/^RTSP\/1\.\d (\d{3})/);
+    if (!m) return null;
+    const i = t.indexOf('\r\n\r\n'); const headers = {};
+    for (const line of (i < 0 ? t : t.slice(0, i)).split('\r\n').slice(1)) {
+      const k = line.indexOf(':'); if (k < 1) continue;
+      const name = line.slice(0, k).trim().toLowerCase(); (headers[name] = headers[name] || []).push(line.slice(k + 1).trim());
+    }
+    return { status: Number(m[1]), headers, body: i < 0 ? '' : t.slice(i + 4) };
+  };
+  try {
+    const hello = await ask('OPTIONS', `${base}/`);
+    if (!hello) return null;
+    let server = (hello.headers.server || [])[0] || null;
+    let open = null; let auth = hello.status === 401 ? authChallenge(hello.headers) : null;
+    for (const path of auth ? [] : RTSP_PATHS) {
+      const r = await ask('DESCRIBE', base + path).catch(() => null);
+      if (!r) break;
+      server = server || (r.headers.server || [])[0] || null;
+      if (r.status === 200 && /^m=(video|audio)/m.test(r.body)) { open = path; break; }
+      if (r.status === 401) { auth = authChallenge(r.headers) || { schemes: [] }; break; }
+    }
+    const schemes = auth ? auth.schemes : [];
+    const findings = [];
+    if (open) findings.push({ severity: 'critical', category: 'authentication', title: 'RTSP stream viewable without a login',
+      detail: `The stream at ${open} is described to anyone who asks, so the camera can be watched without a username or password. Require authentication for RTSP in the camera's settings.` });
+    else if (schemes.includes('Basic')) findings.push(schemes.includes('Digest')
+      ? { severity: 'high', category: 'authentication', title: 'RTSP offers Basic authentication',
+        detail: 'The server accepts Basic as well as Digest logins. A client that picks Basic sends the password base64-encoded, readable on the network. Allow Digest only.' }
+      : { severity: 'critical', category: 'authentication', title: 'RTSP Basic authentication without encryption',
+        detail: 'The only login offered is Basic, which base64-encodes the username and password: anyone on the network path can read them. Switch the camera to Digest authentication, or to RTSP over TLS.' });
+    const status = open ? `stream at ${open} readable without a login` : auth ? `login required${schemes.length ? ` (${schemes.join(', ')})` : ''}` : 'no stream at the usual paths';
+    return { banner: `RTSP server${server ? ` (${server})` : ''}: ${status}`.slice(0, 300), findings };
+  } catch { return null; } finally { if (io) io.close(); }
+}
+
+/** RTMP: the plain handshake. C0 (version 3) and C1 (1536 bytes) are answered by S0, S1 and S2. */
+async function rtmp(target) {
+  const c1 = Buffer.concat([Buffer.alloc(8), crypto.randomBytes(1528)]); // time 0, four zero bytes, random data
+  const d = await exchange(target, Buffer.concat([Buffer.from([3]), c1]), (b) => b.length >= 1537);
+  if (d.length < 1537 || d[0] !== 3) return null;
+  return { banner: 'RTMP server (plain handshake, version 3)' };
+}
+
+/**
+ * Dahua private protocol (DVRIP, TCP 37777; Amcrest and other rebrands too). Two 32-byte
+ * requests, neither with a username or password: for the login challenge (command 0xa0,
+ * answered by 0xb0 with "Realm:Login to <device ID>" and a random number), and for the
+ * software version (0xa4, answered by 0xb4), which only older firmware gives before a login.
+ */
+async function dahua(target) {
+  const complete = (b) => b.length >= 32 && b.length >= 32 + b.readUInt32LE(4);
+  const ask = async (req, reply, wait) => {
+    const d = await exchange(target, req, complete, wait);
+    return d.length >= 32 && d[0] === reply ? d.subarray(32).toString('latin1') : null;
+  };
+  const login = Buffer.alloc(32); login[0] = 0xa0; login[1] = 0x01; Buffer.from('050201010000a1aa', 'hex').copy(login, 24);
+  const system = Buffer.alloc(32); system[0] = 0xa4; system[8] = 0x08;
+  const challenge = await ask(login, 0xb0, 4000);
+  const info = await ask(system, 0xb4, 2000);
+  if (challenge == null && info == null) return null;
+  const device = ((challenge || '').match(/Realm:\s*(?:Login to )?([\x21-\x7e]{3,40})/) || [])[1];
+  const version = ((info || '').match(/[\x20-\x7e]{3,40}/) || [])[0];
+  return { banner: `Dahua private protocol (DVRIP)${device ? `, device ${device}` : ''}${version ? `, version ${version.trim()} (told without a login)` : ''}` };
+}
+
+/**
+ * Dahua DHIP (TCP 5000 on the cameras): JSON messages behind a 32-byte header. Sends the
+ * vendor's device discovery request; over TCP it is refused, but in a DHIP message.
+ */
+async function dhip(target) {
+  const body = Buffer.from('{"id":1,"method":"DHDiscover.search","params":{"mac":"","uni":1}}\n\0', 'latin1');
+  const head = Buffer.alloc(32); head[0] = 0x20; head.write('DHIP', 4, 'latin1');
+  head.writeUInt32LE(1, 12); head.writeUInt32LE(body.length, 16); head.writeUInt32LE(body.length, 24);
+  const d = await exchange(target, Buffer.concat([head, body]), (b) => b.length >= 32 && b.length >= 32 + b.readUInt32LE(16));
+  if (d.length < 32 || d[0] !== 0x20 || d.toString('latin1', 4, 8) !== 'DHIP') return null;
+  return { banner: 'Dahua DHIP (JSON device management)' };
+}
+
+/**
+ * Reolink private protocol ("Baichuan", TCP 9000): the bare header of a login request, which
+ * the camera answers with the nonce to log in with. No username or password is sent.
+ */
+async function reolink(target) {
+  const MAGIC = 'f0debc0a';
+  const req = Buffer.from(`${MAGIC}01000000000000000000000012dc1465`, 'hex'); // command 1, empty body, encryption wanted, message class 0x6514
+  const d = await exchange(target, req, (b) => b.length >= 20 && b.length >= 20 + b.readUInt32LE(8));
+  if (d.length < 20 || d.toString('hex', 0, 4) !== MAGIC || d.readUInt32LE(4) !== 1) return null;
+  return { banner: 'Reolink private protocol (Baichuan)', note: 'No TLS: the vendor\'s own encryption' };
+}
+
+const PROBES = { rsync, nfs, rpcbind, iscsi, afp, nut, apcupsd, libvirt, rtsp, rtmp, dahua, dhip, reolink };
 
 module.exports = { PROBES, rpcCall, rpcRecords, rpcReply };

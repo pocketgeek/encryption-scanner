@@ -846,11 +846,10 @@ t('NAS ports (Synology DSM, TrueNAS, Unraid): defaults, service names, and probe
   assert.equal(DEFAULT_SERVICES[16514], 'libvirt-tls'); assert.equal(DEFAULT_SERVICES[3493], 'nut'); assert(STARTTLS.has('nut'));
   for (const p of [6690, 6281, 5510]) assert.equal(DEFAULT_SERVICES[p], undefined, `port ${p}: a proprietary protocol, not named from its number`);
   for (const p of [5000, 5005, 9900, 9000, 9001]) assert.equal(plain.identify(p, undefined, null), 'http');
-  assert.deepEqual([2049, 111, 3260, 548, 3493, 3551, 16509].map((p) => plain.identify(p, DEFAULT_SERVICES[p], null)), ['nfs', 'rpcbind', 'iscsi', 'afp', 'nut', 'apcupsd', 'libvirt']);
+  assert.deepEqual([873, 2049, 111, 3260, 548, 3493, 3551, 16509].map((p) => plain.identify(p, DEFAULT_SERVICES[p], null)), ['rsync', 'nfs', 'rpcbind', 'iscsi', 'afp', 'nut', 'apcupsd', 'libvirt']);
   assert.equal(plain.identify(12345, undefined, Buffer.from('@RSYNCD: 31.0 sha512 sha256 sha1 md5 md4\n')), 'rsync', 'the rsync greeting names it on any port');
-  assert.equal(plain.identify(873, undefined, null), null, 'not by the port number alone');
   for (const svc of ['rsync', 'nfs', 'rpcbind', 'iscsi', 'afp', 'nut', 'apcupsd', 'libvirt']) assert.equal(plain.plaintextFindings(svc).length, 1, svc);
-  for (const svc of ['nfs', 'rpcbind', 'iscsi', 'afp', 'nut', 'apcupsd', 'libvirt']) assert.equal(typeof PROBES[svc], 'function', svc);
+  for (const svc of ['rsync', 'nfs', 'rpcbind', 'iscsi', 'afp', 'nut', 'apcupsd', 'libvirt']) assert.equal(typeof PROBES[svc], 'function', svc);
 
   // ---- Network UPS Tools STARTTLS ----
   const fakeIO = (answer) => { const sent = []; return { sent, write: (d) => sent.push(String(d)), readUntil: async () => Buffer.from(answer) }; };
@@ -968,7 +967,175 @@ t('NAS ports (Synology DSM, TrueNAS, Unraid): defaults, service names, and probe
     rsyncd.on('connection', (sock) => { sock.on('error', () => {}); sock.write('@RSYNCD: 31.0 sha512 sha256 sha1 md5 md4\n'); setTimeout(() => sock.destroy(), 150); });
     const rs = await analyse(rsyncd, undefined);
     confirmed(rs, 'rsync', 'C'); assert.equal(rs.banner, '@RSYNCD: 31.0 sha512 sha256 sha1 md5 md4'); assert.deepEqual(titles(rs), ['high: rsync daemon without encryption']);
+    // Synology's waits for the client's greeting, and says nothing to anything else
+    const synology = await serve((sock, d) => (/^@RSYNCD: \d+\.\d+\n$/.test(d.toString('latin1')) ? void sock.write('@RSYNCD: 31.0\n') : false));
+    const [quiet, notRsync] = await Promise.all([analyse(synology, 'rsync'), analyse(silent, 'rsync')]);
+    confirmed(quiet, 'rsync', 'C'); assert.equal(quiet.banner, '@RSYNCD: 31.0');
+    assert.equal(notRsync.service, 'unknown', 'not by the port number alone'); assert.equal(notRsync.grade, null);
   } finally { for (const srv of servers) srv.close(); }
+});
+
+t('IP cameras: default ports, and probes that confirm RTSP (open streams, Basic logins), RTMP, the private protocols of Dahua and Reolink, and ONVIF', async () => {
+  const net = require('net'); const http = require('http');
+  const { EndpointAnalyzer } = require('../src/analyzer');
+  const { PROBES } = require('../src/plainprobes');
+  const { DEFAULT_SERVICES } = require('../src/tls/starttls');
+  const plain = require('../src/plaintext');
+  const { DEFAULT_CONFIG } = require('../src/store');
+  const { COMMON_TCP } = require('../src/probe');
+
+  // ---- tables ----
+  const ports = DEFAULT_CONFIG.ports.split(/,\s*/);
+  const common = new Set(parsePorts(COMMON_TCP).map((p) => p.port));
+  for (const p of [554, 8554, 10554, 322, 7441, 7447, 1935, 81, 8000, 8899, 2020, 37777, 34567]) {
+    assert(ports.includes(String(p)), `default ports lack ${p}`); assert(common.has(p), `the probe's common ports lack ${p}`);
+  }
+  assert.equal(new Set(ports).size, ports.length, 'no port is listed twice');
+  assert.equal(DEFAULT_SERVICES[322], 'rtsps'); assert.equal(DEFAULT_SERVICES[7441], 'rtsps');
+  assert.deepEqual([554, 8554, 10554, 7447, 1935, 37777, 2020, 8899, 81, 8000].map((p) => plain.identify(p, DEFAULT_SERVICES[p], null)), ['rtsp', 'rtsp', 'rtsp', 'rtsp', 'rtmp', 'dahua', 'http', 'http', 'http', 'http']);
+  assert.deepEqual(plain.SECOND_SERVICE, { 5000: 'dhip', 9000: 'reolink' }); // after HTTP, which Synology DSM and TrueNAS speak there
+  assert.equal(plain.identify(34567, undefined, null), null, 'XMEye: a proprietary protocol, not named from its number');
+  for (const svc of ['rtsp', 'rtmp', 'dahua', 'dhip', 'reolink']) { assert.equal(plain.plaintextFindings(svc).length, 1, svc); assert.equal(typeof PROBES[svc], 'function', svc); }
+
+  // ---- stand-in servers ----
+  const servers = [];
+  const listen = (srv) => new Promise((resolve) => { servers.push(srv); srv.listen(0, '127.0.0.1', () => resolve(srv)); });
+  // RTSP: `describe(path)` gives [status, extra header lines, body]; anything that is not RTSP is dropped
+  const rtspServer = (describe, { closeEach = false, seen = [] } = {}) => listen(net.createServer((sock) => {
+    sock.on('error', () => {});
+    sock.on('data', (d) => {
+      const m = d.toString('latin1').match(/^(OPTIONS|DESCRIBE) rtsp:\/\/127\.0\.0\.1:\d+(\/\S*) RTSP\/1\.0\r\nCSeq: (\d+)\r\n/);
+      if (!m) return sock.destroy();
+      seen.push(d.toString('latin1'));
+      const [status, extra, body] = m[1] === 'OPTIONS' ? [200, ['Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN'], ''] : describe(m[2]);
+      const reply = `RTSP/1.0 ${status} X\r\nCSeq: ${m[3]}\r\nServer: TestCam/1.0\r\n${extra.map((x) => `${x}\r\n`).join('')}${body ? `Content-Type: application/sdp\r\nContent-Length: ${body.length}\r\n` : ''}\r\n${body}`;
+      if (closeEach) sock.end(reply); else sock.write(reply);
+    });
+  }));
+  const sdp = 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Media Presentation\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n';
+  const seen = [];
+  const rtspOpen = await rtspServer((p) => (p === '/Streaming/Channels/101' ? [200, [], sdp] : [404, [], '']), { seen });
+  const rtspOpenClosing = await rtspServer((p) => (p === '/stream1' ? [200, [], sdp] : [404, [], '']), { closeEach: true });
+  const rtspBoth = await rtspServer(() => [401, ['WWW-Authenticate: Digest realm="cam", nonce="abc"', 'WWW-Authenticate: Basic realm="cam"'], '']);
+  const rtspBasic = await rtspServer(() => [401, ['WWW-Authenticate: Basic realm="cam"'], '']);
+  const rtspDigest = await rtspServer(() => [401, ['WWW-Authenticate: Digest realm="cam", nonce="abc"'], '']);
+  const rtspEmpty = await rtspServer(() => [404, [], '']);
+  const rtspNotSdp = await rtspServer(() => [200, [], 'hello']); // 200 to anything, but no media description
+  const rtmpServer = await listen(net.createServer((sock) => {
+    sock.on('error', () => {}); let got = Buffer.alloc(0);
+    sock.on('data', (d) => { got = Buffer.concat([got, d]); if (got[0] !== 3) return sock.destroy(); if (got.length >= 1537) sock.write(Buffer.concat([Buffer.from([3]), Buffer.alloc(1536, 7), got.subarray(1, 1537)])); });
+  }));
+  // Dahua DVRIP: current firmware answers only the request for a login challenge, older firmware the version query too
+  const dahuaServer = ({ challenge, version }) => listen(net.createServer((sock) => {
+    sock.on('error', () => {});
+    const reply = (cmd, text) => { const body = Buffer.from(text, 'latin1'); const head = Buffer.alloc(32); head[0] = cmd; head.writeUInt32LE(body.length, 4); sock.write(Buffer.concat([head, body])); };
+    sock.on('data', (d) => {
+      if (d.length !== 32 || (d[0] !== 0xa0 && d[0] !== 0xa4)) return sock.destroy();
+      if (d[0] === 0xa0) { assert.equal(d.toString('hex'), `a001${'00'.repeat(22)}050201010000a1aa`, 'no username or password'); if (challenge) reply(0xb0, 'Realm:Login to AMC0TEST123\r\nRandom:12345\r\n\r\n'); }
+      if (d[0] === 0xa4 && version) reply(0xb4, '2.800.0000000.16.R\0\0');
+    });
+  }));
+  const dahuaNew = await dahuaServer({ challenge: true }); const dahuaOld = await dahuaServer({ challenge: true, version: true }); const dahuaOldest = await dahuaServer({ version: true });
+  // Dahua DHIP and Reolink share their ports with web servers: they hang up on HTTP
+  const dhipServer = await listen(net.createServer((sock) => {
+    sock.on('error', () => {});
+    sock.on('data', (d) => {
+      if (d.toString('latin1', 4, 8) !== 'DHIP' || d.readUInt32LE(16) !== d.length - 32) return sock.destroy();
+      const body = Buffer.from('{"error":{"code":268894212,"message":"Server internal error!"},"id":1,"result":false,"session":0}\n', 'latin1');
+      const head = Buffer.alloc(32); head[0] = 0x20; head.write('DHIP', 4, 'latin1'); head.writeUInt32LE(body.length, 16); head.writeUInt32LE(body.length, 24);
+      sock.end(Buffer.concat([head, body]));
+    });
+  }));
+  const reolinkServer = await listen(net.createServer((sock) => {
+    sock.on('error', () => {});
+    sock.on('data', (d) => {
+      if (d.toString('hex') !== 'f0debc0a01000000000000000000000012dc1465') return sock.destroy();
+      const body = Buffer.alloc(157, 0x23); const head = Buffer.from('f0debc0a01000000000000000000000012dd1466', 'hex'); head.writeUInt32LE(body.length, 8);
+      sock.write(Buffer.concat([head, body]));
+    });
+  }));
+  const silent = await listen(net.createServer((sock) => { sock.on('error', () => {}); sock.on('data', () => sock.destroy()); }));
+  // HTTP: a camera's web server; `onvif` is 'open', 'login' or null (no ONVIF at all)
+  const posts = [];
+  const camWeb = (onvif) => listen(http.createServer((req, res) => {
+    let body = ''; req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      if (req.method === 'GET') { res.writeHead(200, { 'Content-Type': 'text/html' }); return res.end('<html><body>camera</body></html>'); }
+      posts.push(`${req.url} ${req.headers['content-type']} ${body}`);
+      const soap = (status, inner) => { res.writeHead(status, { 'Content-Type': 'application/soap+xml; charset=utf-8' }); res.end(`<?xml version="1.0"?><SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl"><SOAP-ENV:Body>${inner}</SOAP-ENV:Body></SOAP-ENV:Envelope>`); };
+      if (!onvif || req.url !== '/onvif/device_service') { res.writeHead(404); return res.end(); }
+      if (/<GetSystemDateAndTime /.test(body)) return soap(200, '<tds:GetSystemDateAndTimeResponse><tds:SystemDateAndTime/></tds:GetSystemDateAndTimeResponse>');
+      if (/<GetDeviceInformation /.test(body) && onvif === 'open') return soap(200, '<tds:GetDeviceInformationResponse><tds:Manufacturer>TestCam</tds:Manufacturer><tds:Model>TC-100</tds:Model><tds:FirmwareVersion>1.2.3</tds:FirmwareVersion><tds:SerialNumber>42</tds:SerialNumber></tds:GetDeviceInformationResponse>');
+      return soap(400, '<SOAP-ENV:Fault><SOAP-ENV:Code><SOAP-ENV:Value>SOAP-ENV:Sender</SOAP-ENV:Value><SOAP-ENV:Subcode><SOAP-ENV:Value>ter:NotAuthorized</SOAP-ENV:Value></SOAP-ENV:Subcode></SOAP-ENV:Code></SOAP-ENV:Fault>');
+    });
+  }).on('clientError', (e, sock) => sock.destroy()));
+  const onvifOpen = await camWeb('open'); const onvifLogin = await camWeb('login'); const plainWeb = await camWeb(null);
+
+  const cfg = { ...DEFAULT_CONFIG, checkTrust: false, reverseDns: false };
+  const analyse = (srv, service, over = {}) => new EndpointAnalyzer({ host: '127.0.0.1', ip: '127.0.0.1', port: srv.address().port, service, sni: null, hostIsName: false, names: [],
+    connectTimeout: 1500, readTimeout: 1500, connectRetries: 0 }, { ...cfg, ...over }).run();
+  const titles = (r) => r.findings.map((f) => `${f.severity}: ${f.title}`);
+  const confirmed = (r, service, grade) => { assert.equal(r.service, service); assert.equal(r.plaintext, true); assert.equal(r.encrypted, false); assert.equal(r.grade, grade, `${service} grade`); assert(!r.error); };
+  try {
+    const [open, openClosing, both, basic, digest, empty, notSdp, rtmp, dNew, dOld, dOldest, dhip, reolink, oOpen, oLogin, web, ...rest] = await Promise.all([
+      analyse(rtspOpen, 'rtsp'), analyse(rtspOpenClosing, 'rtsp'), analyse(rtspBoth, 'rtsp'), analyse(rtspBasic, 'rtsp'), analyse(rtspDigest, 'rtsp'), analyse(rtspEmpty, 'rtsp'), analyse(rtspNotSdp, 'rtsp'),
+      analyse(rtmpServer, 'rtmp'), analyse(dahuaNew, 'dahua'), analyse(dahuaOld, 'dahua'), analyse(dahuaOldest, 'dahua'), analyse(dhipServer, 'dhip'), analyse(reolinkServer, 'reolink'), analyse(onvifOpen, 'http'), analyse(onvifLogin, 'http'), analyse(plainWeb, 'http'),
+      ...['rtsp', 'rtmp', 'dahua', 'dhip', 'reolink'].map((svc) => analyse(silent, svc)), analyse(rtspOpen, 'rtsp', { checkPlaintext: false }),
+    ]);
+    confirmed(open, 'rtsp', 'F'); assert.equal(open.banner, 'RTSP server (TestCam/1.0): stream at /Streaming/Channels/101 readable without a login');
+    assert.deepEqual(titles(open), ['critical: RTSP stream viewable without a login', 'high: RTSP without encryption']);
+    assert(seen.length >= 3 && seen.every((x) => !/Authorization/i.test(x)), 'no credentials are ever sent');
+    assert(!seen.some((x) => /^(SETUP|PLAY)/.test(x)), 'nothing is played');
+    confirmed(openClosing, 'rtsp', 'F'); assert.match(openClosing.banner, /stream at \/stream1 readable without a login$/, 'a server that closes after every reply is asked on new connections');
+    confirmed(both, 'rtsp', 'C'); assert.equal(both.banner, 'RTSP server (TestCam/1.0): login required (Digest, Basic)');
+    assert.deepEqual(titles(both), ['high: RTSP without encryption', 'high: RTSP offers Basic authentication']);
+    confirmed(basic, 'rtsp', 'F'); assert.deepEqual(titles(basic), ['critical: RTSP Basic authentication without encryption', 'high: RTSP without encryption']);
+    confirmed(digest, 'rtsp', 'C'); assert.equal(digest.banner, 'RTSP server (TestCam/1.0): login required (Digest)'); assert.deepEqual(titles(digest), ['high: RTSP without encryption']);
+    confirmed(empty, 'rtsp', 'C'); assert.equal(empty.banner, 'RTSP server (TestCam/1.0): no stream at the usual paths'); assert.deepEqual(titles(empty), ['high: RTSP without encryption']);
+    confirmed(notSdp, 'rtsp', 'C'); assert.deepEqual(titles(notSdp), ['high: RTSP without encryption'], 'a 200 without a media description is not an open stream');
+    confirmed(rtmp, 'rtmp', 'C'); assert.equal(rtmp.banner, 'RTMP server (plain handshake, version 3)'); assert.deepEqual(titles(rtmp), ['high: RTMP without encryption']);
+    for (const [r, banner] of [[dNew, ', device AMC0TEST123'], [dOld, ', device AMC0TEST123, version 2.800.0000000.16.R (told without a login)'], [dOldest, ', version 2.800.0000000.16.R (told without a login)']]) {
+      confirmed(r, 'dahua', 'C'); assert.equal(r.banner, `Dahua private protocol (DVRIP)${banner}`); assert.deepEqual(titles(r), ['high: Dahua private protocol without encryption']);
+    }
+    confirmed(dhip, 'dhip', 'C'); assert.equal(dhip.banner, 'Dahua DHIP (JSON device management)'); assert.deepEqual(titles(dhip), ['high: Dahua DHIP without encryption']); assert.equal(dhip.note, 'No encryption offered');
+    confirmed(reolink, 'reolink', 'B'); assert.equal(reolink.banner, 'Reolink private protocol (Baichuan)'); assert.deepEqual(titles(reolink), ['medium: Reolink private protocol without TLS']); assert.equal(reolink.note, "No TLS: the vendor's own encryption");
+    // ONVIF on a plain-HTTP port
+    confirmed(oOpen, 'http', 'C'); assert.equal(oOpen.banner, 'ONVIF device service: TestCam TC-100 (firmware 1.2.3); answers without a login');
+    assert.deepEqual(titles(oOpen), ['high: ONVIF camera control over plain HTTP', 'high: ONVIF answers device queries without a login', 'medium: Plain HTTP served without redirect to HTTPS']);
+    confirmed(oLogin, 'http', 'C'); assert.equal(oLogin.banner, 'ONVIF device service');
+    assert.deepEqual(titles(oLogin), ['high: ONVIF camera control over plain HTTP', 'medium: Plain HTTP served without redirect to HTTPS']);
+    confirmed(web, 'http', 'B'); assert(!web.banner); assert.deepEqual(titles(web), ['medium: Plain HTTP served without redirect to HTTPS'], 'a web server without ONVIF gets no ONVIF finding');
+    assert(posts.length >= 5 && posts.every((x) => x.startsWith('/onvif/device_service application/soap+xml') && !/Security|Password/i.test(x)), 'ONVIF requests carry no credentials');
+    // a port that does not answer the protocol's probe keeps no name, whatever its number or hint says
+    for (const r of rest.slice(0, 5)) { assert.equal(r.service, 'unknown'); assert.equal(r.grade, null); assert(!r.plaintext && !r.banner); assert.deepEqual(r.findings, []); }
+    assert.equal(rest[5].service, 'unknown', 'plaintext checks switched off: no probe, no name');
+    // on a port shared with web servers: HTTP is asked first, then the camera's protocol
+    const shared = (srv, service) => { plain.SECOND_SERVICE[srv.address().port] = service; return analyse(srv, 'http'); };
+    const [s5000, s9000, sWeb, sSilent] = await Promise.all([shared(dhipServer, 'dhip'), shared(reolinkServer, 'reolink'), shared(plainWeb, 'dhip'), shared(silent, 'reolink')]);
+    confirmed(s5000, 'dhip', 'C'); confirmed(s9000, 'reolink', 'B'); assert(!s5000.http && !s9000.http);
+    confirmed(sWeb, 'http', 'B'); assert.equal(sSilent.service, 'unknown'); assert.equal(sSilent.grade, null);
+  } finally { for (const srv of servers) { delete plain.SECOND_SERVICE[srv.address()?.port]; srv.close(); } }
+});
+
+t('plain HTTP is recognised on any port that waits for the client, also where TLS is usual', async () => {
+  const net = require('net'); const http = require('http');
+  const { EndpointAnalyzer } = require('../src/analyzer');
+  const { DEFAULT_SERVICES } = require('../src/tls/starttls');
+  const listen = (srv) => new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve(srv)));
+  const web = await listen(http.createServer((req, res) => { if (req.url !== '/') { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<html><title>Hub</title></html>'); }).on('clientError', (e, sock) => sock.destroy()));
+  const seen = [];
+  const greeter = await listen(net.createServer((sock) => { sock.on('error', () => {}); sock.write('HELLO custom protocol 1.0\r\n'); sock.on('data', (d) => { seen.push(d.toString('latin1')); sock.destroy(); }); }));
+  const mute = await listen(net.createServer((sock) => { sock.on('error', () => {}); sock.on('data', () => sock.destroy()); }));
+  const analyse = (srv, service, over = {}) => new EndpointAnalyzer({ host: '127.0.0.1', ip: '127.0.0.1', port: srv.address().port, service, sni: null, hostIsName: false, names: [], connectTimeout: 1500, readTimeout: 1500, connectRetries: 0 },
+    { ...require('../src/store').DEFAULT_CONFIG, checkTrust: false, reverseDns: false, ...over }).run();
+  try {
+    assert.equal(DEFAULT_SERVICES[8081], 'https');
+    const [onHttps, anyPort, custom, nothing, off] = await Promise.all([analyse(web, 'https'), analyse(web, undefined), analyse(greeter, undefined), analyse(mute, undefined), analyse(web, 'https', { checkPlaintext: false })]);
+    for (const r of [onHttps, anyPort]) { assert.equal(r.service, 'http'); assert.equal(r.plaintext, true); assert.equal(r.grade, 'B'); assert.equal(r.http.status, 200); }
+    assert.equal(custom.service, 'unknown'); assert(!seen.some((x) => /^GET /.test(x)), 'a server that greets first is not asked for a web page');
+    assert.equal(nothing.service, 'unknown'); assert.equal(nothing.grade, null); assert(!nothing.http);
+    assert.equal(off.service, 'unknown', 'plaintext checks switched off');
+  } finally { web.close(); greeter.close(); mute.close(); }
 });
 
 t('VNC over WebSocket (the browser console of QEMU virtual machines, Unraid ports 57xx) gets the VNC analysis', async () => {

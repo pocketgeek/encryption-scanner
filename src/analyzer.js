@@ -347,22 +347,38 @@ class EndpointAnalyzer {
     let svc = plain.identify(this.t.port, known, this.bannerRaw);
     // Server-speaks-first protocols: only claim "no STARTTLS" when the server actually greeted us
     // (a silent/timeout preamble is a connectivity problem, not proof of missing TLS).
-    if (['smtp', 'ftp', 'imap', 'pop3', 'nntp', 'sieve', 'mysql', 'vmware-authd', 'rsync'].includes(svc) && !(this.bannerRaw && this.bannerRaw.length)) svc = null;
-    // Client-speaks-first storage and management protocols (NFS, iSCSI, AFP ...): named only when they answer their own probe
-    if (svc && PLAIN_PROBES[svc] && this.cfg.checkPlaintext !== false) {
-      const answer = await PLAIN_PROBES[svc](this.t);
+    const greeted = !!(this.bannerRaw && this.bannerRaw.length);
+    if (['smtp', 'ftp', 'imap', 'pop3', 'nntp', 'sieve', 'mysql', 'vmware-authd'].includes(svc) && !greeted) svc = null;
+    if (this.cfg.checkPlaintext === false) { res.note = 'Open port, no SSL/TLS detected'; return; }
+    // Storage, management and camera protocols (rsync, NFS, iSCSI, AFP, RTSP ...): named only when they answer their own probe
+    let answer = null;
+    const ask = async (service) => {
+      answer = await PLAIN_PROBES[service](this.t);
       this.probes++;
-      if (answer) { res.banner = answer.banner; this.plainFindings = answer.findings || []; } else svc = null;
+      if (answer) { res.banner = answer.banner; this.plainFindings = answer.findings || []; }
+      return answer ? service : null;
+    };
+    if (svc && PLAIN_PROBES[svc]) svc = await ask(svc);
+    // HTTP, on its usual ports and on any port that waits for the client and has no name yet: web
+    // servers turn up everywhere, also without TLS on a port that usually has it (8081, 8443 ...)
+    if (svc === 'http' || (!svc && !greeted)) {
+      const http = await plain.checkHTTP(this.t);
+      this.probes++;
+      if (http.status != null) { svc = 'http'; res.http = http; } else {
+        const second = plain.SECOND_SERVICE[this.t.port]; // a camera's own protocol on a port it shares with web servers?
+        svc = second ? await ask(second) : null;
+      }
     }
-    if (!svc || this.cfg.checkPlaintext === false) { res.note = 'Open port, no SSL/TLS detected'; return; }
+    if (!svc) { res.note = 'Open port, no SSL/TLS detected'; return; }
     res.service = svc;
     res.plaintext = true;
-    if (svc === 'http') {
-      res.http = await plain.checkHTTP(this.t);
+    res.note = answer?.note || 'No encryption offered';
+    if (res.http && !res.http.redirectsToHttps) {
+      // ONVIF: the management interface of IP cameras and recorders, on whichever HTTP port it listens
+      const onvif = await plain.checkONVIF(this.t);
       this.probes++;
-      if (res.http.status == null) { res.plaintext = false; res.note = 'Open port, no SSL/TLS detected'; delete res.http; return; }
+      if (onvif) { res.banner = plain.onvifBanner(onvif); this.plainFindings = plain.onvifFindings(onvif); }
     }
-    res.note = 'No encryption offered';
   }
 
   async _tls(res, started) {
