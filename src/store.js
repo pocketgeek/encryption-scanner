@@ -14,7 +14,11 @@ const DEFAULT_CONFIG = {
   ports: '22, 2222, 443, 8443, 4443, 9443, 10443, 465, 993, 995, 636, 990, 992, 994, 853, 5061, 5986, 8883, 5223, 6697, 25, 587, 110, 143, 21, 389, 3389, 5432, 3306, 5222, '
     + '23, 80, 8080, 88, 139, 445, 1433, 1194, 1723, 5900-5903, 2083, 2379, 4460, 6514, 9093, 9200, 10250, 27017, '
     // virtualization: Proxmox VE/Backup Server; VMware ESXi (authd, CIM, SLP), vCenter (VAMI, SSO, syslog), Horizon
-    + '8006, 8007, 902, 5988, 5989, 427, 5480, 7444, 1514, 22443, 4172',
+    + '8006, 8007, 902, 5988, 5989, 427, 5480, 7444, 1514, 22443, 4172, '
+    // NAS. Synology DSM: web UI, WebDAV, Drive, Hyper Backup Vault, Active Backup, Surveillance Station, Virtual Machine
+    // Manager (libvirt). TrueNAS: WebDAV, S3. Unraid: VM consoles over WebSocket (57xx). And the storage services they
+    // share: rsync, rpcbind, NFS, iSCSI, AFP, UPS servers (NUT, apcupsd).
+    + '5000, 5001, 5005, 5006, 6690, 6281, 5510, 9900, 9901, 16509, 16514, 8081, 9000, 9001, 5700-5703, 873, 111, 2049, 3260, 548, 3493, 3551',
   // UDP endpoints: a port counts as open only when the protocol answers
   udpPorts: '500/ike, 4500/ike, 623/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls',
   modules: { smb: true, mssql: true, kerberos: true, vnc: true, pptp: true, openvpn: true, ipmi: true, snmp: true, dtls: true, quic: true, wireguard: true },

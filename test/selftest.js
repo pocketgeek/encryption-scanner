@@ -829,6 +829,200 @@ t('an open port where nothing is recognised is listed as service "unknown", not 
   } finally { silent.close(); web.close(); }
 });
 
+t('NAS ports (Synology DSM, TrueNAS, Unraid): defaults, service names, and probes that confirm NFS, rpcbind, iSCSI, AFP, UPS servers and libvirt', async () => {
+  const net = require('net');
+  const { EndpointAnalyzer } = require('../src/analyzer');
+  const { PROBES, rpcRecords } = require('../src/plainprobes');
+  const { negotiate, DEFAULT_SERVICES, STARTTLS } = require('../src/tls/starttls');
+  const plain = require('../src/plaintext');
+  const { DEFAULT_CONFIG } = require('../src/store');
+
+  // ---- tables ----
+  const ports = DEFAULT_CONFIG.ports.split(/,\s*/);
+  for (const p of ['5000', '5001', '5005', '5006', '6690', '6281', '5510', '9900', '9901', '16509', '16514', '8081', '9000', '9001', '5700-5703', '873', '111', '2049', '3260', '548', '3493', '3551']) {
+    assert(ports.includes(p), `default ports lack ${p}`);
+  }
+  for (const p of [5001, 5006, 9901, 8081]) assert.equal(DEFAULT_SERVICES[p], 'https', `port ${p}`);
+  assert.equal(DEFAULT_SERVICES[16514], 'libvirt-tls'); assert.equal(DEFAULT_SERVICES[3493], 'nut'); assert(STARTTLS.has('nut'));
+  for (const p of [6690, 6281, 5510]) assert.equal(DEFAULT_SERVICES[p], undefined, `port ${p}: a proprietary protocol, not named from its number`);
+  for (const p of [5000, 5005, 9900, 9000, 9001]) assert.equal(plain.identify(p, undefined, null), 'http');
+  assert.deepEqual([2049, 111, 3260, 548, 3493, 3551, 16509].map((p) => plain.identify(p, DEFAULT_SERVICES[p], null)), ['nfs', 'rpcbind', 'iscsi', 'afp', 'nut', 'apcupsd', 'libvirt']);
+  assert.equal(plain.identify(12345, undefined, Buffer.from('@RSYNCD: 31.0 sha512 sha256 sha1 md5 md4\n')), 'rsync', 'the rsync greeting names it on any port');
+  assert.equal(plain.identify(873, undefined, null), null, 'not by the port number alone');
+  for (const svc of ['rsync', 'nfs', 'rpcbind', 'iscsi', 'afp', 'nut', 'apcupsd', 'libvirt']) assert.equal(plain.plaintextFindings(svc).length, 1, svc);
+  for (const svc of ['nfs', 'rpcbind', 'iscsi', 'afp', 'nut', 'apcupsd', 'libvirt']) assert.equal(typeof PROBES[svc], 'function', svc);
+
+  // ---- Network UPS Tools STARTTLS ----
+  const fakeIO = (answer) => { const sent = []; return { sent, write: (d) => sent.push(String(d)), readUntil: async () => Buffer.from(answer) }; };
+  const ok = fakeIO('OK STARTTLS\n'); await negotiate('nut', ok, 'nas.example'); assert.deepEqual(ok.sent, ['STARTTLS\n']);
+  await assert.rejects(negotiate('nut', fakeIO('ERR FEATURE-NOT-CONFIGURED\n'), 'nas.example'), /NUT STARTTLS refused/);
+
+  // ---- stand-in servers: each answers its own protocol's probe and drops anything else ----
+  const servers = [];
+  const serve = (onData) => new Promise((resolve) => {
+    const srv = net.createServer((sock) => {
+      sock.on('error', () => {});
+      const idle = setTimeout(() => sock.destroy(), 150); sock.on('close', () => clearTimeout(idle));
+      sock.on('data', (d) => { try { if (onData(sock, d) === false) sock.destroy(); } catch { sock.destroy(); } });
+    });
+    servers.push(srv); srv.listen(0, '127.0.0.1', () => resolve(srv));
+  });
+  const u32s = (v) => { const b = Buffer.alloc(v.length * 4); v.forEach((x, i) => b.writeUInt32BE(x >>> 0, i * 4)); return b; };
+  const pstr = (x) => Buffer.concat([Buffer.from([x.length]), Buffer.from(x, 'latin1')]);
+  // ONC RPC: `answer(program, version, procedure)` gives [accept_stat, ...result words]
+  const rpcServer = (answer) => serve((sock, d) => {
+    const calls = rpcRecords(d);
+    if (!calls.length || calls.some((c) => c.length !== 40 || c.readUInt32BE(4) !== 0 || c.readUInt32BE(8) !== 2)) return false;
+    for (const c of calls) {
+      const body = u32s([c.readUInt32BE(0), 1, 0, 0, 0, ...answer(c.readUInt32BE(12), c.readUInt32BE(16), c.readUInt32BE(20))]);
+      sock.write(Buffer.concat([u32s([0x80000000 | body.length]), body]));
+    }
+    return true;
+  });
+  const nfs34 = await rpcServer((prog) => (prog === 100003 ? [0] : [1]));
+  const nfs3 = await rpcServer((prog, vers) => (prog !== 100003 ? [1] : vers === 3 ? [0] : [2, 3, 3])); // version 4 switched off: PROG_MISMATCH 3..3
+  const otherRpc = await rpcServer(() => [1]); // an RPC service, but no NFS program
+  const portmap = await rpcServer((prog, vers, proc) => (prog !== 100000 ? [1] : proc === 0 ? [0]
+    : [0, 1, 100000, 2, 6, 111, 1, 100003, 3, 6, 2049, 1, 100003, 4, 6, 2049, 1, 100005, 3, 6, 20048, 1, 100021, 4, 6, 4045, 1, 390113, 1, 6, 5555, 0]));
+  // answers a discovery login that offers no authentication: `status` is the Login Response's class and detail
+  const iscsiServer = (flags, status, keys) => serve((sock, d) => {
+    if (d[0] !== 0x43 || d.length < 48 || !/^InitiatorName=iqn\.[^\0]+\0SessionType=Discovery\0AuthMethod=None\0+$/.test(d.subarray(48).toString('latin1'))) return false;
+    const text = Buffer.from(keys, 'latin1'); const bhs = Buffer.alloc(48);
+    bhs[0] = 0x23; bhs[1] = flags; bhs.writeUIntBE(text.length, 5, 3); d.copy(bhs, 8, 8, 14); d.copy(bhs, 16, 16, 20); bhs.writeUInt16BE(status, 36);
+    sock.write(Buffer.concat([bhs, text, Buffer.alloc((4 - (text.length % 4)) % 4)]));
+    return true;
+  });
+  const iscsiOpen = await iscsiServer(0x81, 0x0000, 'AuthMethod=None\0TargetPortalGroupTag=1\0');
+  const iscsiChap = await iscsiServer(0x00, 0x0201, ''); // authentication failure: it wants CHAP
+  const iscsiAcl = await iscsiServer(0x00, 0x0202, '');
+  const afpServer = (uams) => serve((sock, d) => {
+    if (d.length !== 18 || d[0] !== 0 || d[1] !== 3 || d[16] !== 15) return false; // DSIGetStatus carrying FPGetSrvrInfo
+    const name = pstr('nas'); const machine = pstr('Netatalk3.1.12');
+    const versions = Buffer.concat([Buffer.from([2]), pstr('AFP3.4'), pstr('AFP3.3')]);
+    const logins = Buffer.concat([Buffer.from([uams.length]), ...uams.map(pstr)]);
+    const head = Buffer.alloc(10); const at = 10 + name.length;
+    head.writeUInt16BE(at, 0); head.writeUInt16BE(at + machine.length, 2); head.writeUInt16BE(at + machine.length + versions.length, 4); head.writeUInt16BE(0x8ffb, 8);
+    const block = Buffer.concat([head, name, machine, versions, logins]);
+    sock.write(Buffer.concat([Buffer.from([1, 3, 0, 1]), u32s([0, block.length, 0]), block]));
+    return true;
+  });
+  const afpWeak = await afpServer(['Cleartxt Passwrd', 'DHCAST128', 'DHX2']);
+  const afpStrong = await afpServer(['DHX2', 'Client Krb v2']);
+  const nutServer = await serve((sock, d) => {
+    const line = d.toString('latin1');
+    if (line === 'VER\n') return sock.write('Network UPS Tools upsd 2.8.0 - http://www.networkupstools.org/\n');
+    if (line === 'STARTTLS\n') return sock.write('ERR FEATURE-NOT-CONFIGURED\n');
+    return false;
+  });
+  const apcServer = await serve((sock, d) => {
+    if (!d.equals(Buffer.from('\0\x06status', 'latin1'))) return false;
+    const lines = ['APC      : 001,036,0879\n', 'HOSTNAME : nas\n', 'MODEL    : Back-UPS ES 700G \n', 'STATUS   : ONLINE \n', 'END APC  : 2026-12-15 10:00:00 -0700\n'];
+    sock.write(Buffer.concat([...lines.map((l) => Buffer.concat([Buffer.from([0, l.length]), Buffer.from(l, 'latin1')])), Buffer.from([0, 0])]));
+    return true;
+  });
+  const libvirtServer = (auth) => serve((sock, d) => {
+    if (d.length !== 28 || d.readUInt32BE(4) !== 0x20008086 || d.readUInt32BE(12) !== 66 || d.readUInt32BE(16) !== 0) return false; // AUTH_LIST call
+    sock.write(u32s([28 + 4 + 4 * auth.length, 0x20008086, 1, 66, 1, d.readUInt32BE(20), 0, auth.length, ...auth]));
+    return true;
+  });
+  const libvirtOpen = await libvirtServer([0]);
+  const libvirtSasl = await libvirtServer([1]);
+  const silent = await serve(() => false);
+
+  const cfg = { ...DEFAULT_CONFIG, checkTrust: false, reverseDns: false };
+  const analyse = (srv, service, over = {}) => new EndpointAnalyzer({ host: '127.0.0.1', ip: '127.0.0.1', port: srv.address().port, service, sni: null, hostIsName: false, names: [],
+    connectTimeout: 1500, readTimeout: 1500, connectRetries: 0 }, { ...cfg, ...over }).run();
+  const titles = (r) => r.findings.map((f) => `${f.severity}: ${f.title}`);
+  try {
+    const cases = await Promise.all([
+      analyse(nfs34, 'nfs'), analyse(nfs3, 'nfs'), analyse(otherRpc, 'nfs'), analyse(portmap, 'rpcbind'), analyse(iscsiOpen, 'iscsi'), analyse(iscsiChap, 'iscsi'), analyse(iscsiAcl, 'iscsi'),
+      analyse(afpWeak, 'afp'), analyse(afpStrong, 'afp'), analyse(nutServer, 'nut'), analyse(apcServer, 'apcupsd'), analyse(libvirtOpen, 'libvirt'), analyse(libvirtSasl, 'libvirt'),
+      ...['nfs', 'rpcbind', 'iscsi', 'afp', 'nut', 'apcupsd', 'libvirt'].map((svc) => analyse(silent, svc)), analyse(nfs34, 'nfs', { checkPlaintext: false }),
+    ]);
+    const [n34, n3, notNfs, pm, isOpen, isChap, isAcl, aWeak, aStrong, ups, apc, lvOpen, lvSasl, ...rest] = cases;
+    const confirmed = (r, service, grade) => { assert.equal(r.service, service); assert.equal(r.plaintext, true); assert.equal(r.encrypted, false); assert.equal(r.grade, grade, `${service} grade`); assert(!r.error); };
+
+    confirmed(n34, 'nfs', 'C'); assert.match(n34.banner, /^NFS v3, v4 /); assert.deepEqual(titles(n34), ['high: NFS without transport encryption']);
+    confirmed(n3, 'nfs', 'C'); assert.match(n3.banner, /^NFS v3 /);
+    assert.equal(notNfs.service, 'unknown', 'an RPC server without the NFS program is not NFS'); assert.equal(notNfs.grade, null); assert(!notNfs.plaintext);
+    confirmed(pm, 'rpcbind', 'A-'); assert.equal(pm.banner, 'rpcbind lists 5 RPC programs: portmapper, nfs, mountd, nlockmgr, 390113'); assert.deepEqual(titles(pm), ['low: RPC portmapper (rpcbind) reachable']);
+    confirmed(isOpen, 'iscsi', 'C'); assert.equal(isOpen.banner, 'iSCSI target: discovery without authentication');
+    assert.deepEqual(titles(isOpen), ['high: iSCSI without encryption', 'low: iSCSI discovery without CHAP authentication']);
+    confirmed(isChap, 'iscsi', 'C'); assert.equal(isChap.banner, 'iSCSI target: discovery requires authentication'); assert.deepEqual(titles(isChap), ['high: iSCSI without encryption']);
+    confirmed(isAcl, 'iscsi', 'C'); assert.equal(isAcl.banner, 'iSCSI target: discovery refused: this initiator is not authorised'); assert.deepEqual(titles(isAcl), ['high: iSCSI without encryption']);
+    confirmed(aWeak, 'afp', 'C'); assert.equal(aWeak.banner, 'AFP server "nas" (Netatalk3.1.12): AFP3.4, AFP3.3; logins: Cleartxt Passwrd, DHCAST128, DHX2');
+    assert.deepEqual(titles(aWeak), ['high: AFP (Apple Filing Protocol) without encryption', 'high: AFP offers cleartext password login', 'medium: AFP offers DHX login (DHCAST128)']);
+    confirmed(aStrong, 'afp', 'C'); assert.deepEqual(titles(aStrong), ['high: AFP (Apple Filing Protocol) without encryption']);
+    confirmed(ups, 'nut', 'B'); assert.match(ups.banner, /^Network UPS Tools upsd 2\.8\.0/); assert.deepEqual(titles(ups), ['medium: Network UPS Tools without TLS']);
+    confirmed(apc, 'apcupsd', 'A-'); assert.equal(apc.banner, 'apcupsd status server (UPS: Back-UPS ES 700G)');
+    confirmed(lvOpen, 'libvirt', 'F'); assert.equal(lvOpen.banner, 'libvirt daemon over plain TCP; authentication: none');
+    assert.deepEqual(titles(lvOpen), ['critical: libvirt accepts connections without authentication', 'high: libvirt over plain TCP']);
+    confirmed(lvSasl, 'libvirt', 'C'); assert.match(lvSasl.banner, /authentication: SASL$/); assert.deepEqual(titles(lvSasl), ['high: libvirt over plain TCP']);
+    // a port that does not answer the protocol's probe keeps no name, whatever its number or hint says
+    for (const r of rest.slice(0, 7)) { assert.equal(r.service, 'unknown'); assert.equal(r.grade, null); assert(!r.plaintext && !r.banner); assert.deepEqual(r.findings, []); }
+    assert.equal(rest[7].service, 'unknown', 'plaintext checks switched off: no probe, no name');
+
+    // the rsync daemon greets first
+    const rsyncd = await serve(() => false);
+    rsyncd.removeAllListeners('connection');
+    rsyncd.on('connection', (sock) => { sock.on('error', () => {}); sock.write('@RSYNCD: 31.0 sha512 sha256 sha1 md5 md4\n'); setTimeout(() => sock.destroy(), 150); });
+    const rs = await analyse(rsyncd, undefined);
+    confirmed(rs, 'rsync', 'C'); assert.equal(rs.banner, '@RSYNCD: 31.0 sha512 sha256 sha1 md5 md4'); assert.deepEqual(titles(rs), ['high: rsync daemon without encryption']);
+  } finally { for (const srv of servers) srv.close(); }
+});
+
+t('VNC over WebSocket (the browser console of QEMU virtual machines, Unraid ports 57xx) gets the VNC analysis', async () => {
+  const net = require('net'); const crypto = require('crypto');
+  const vnc = require('../src/vnc/vnc');
+  const { EndpointAnalyzer } = require('../src/analyzer');
+  assert(vnc.isWebSocketPort(5700) && vnc.isWebSocketPort(5799) && !vnc.isWebSocketPort(5900) && !vnc.isWebSocketPort(5699));
+  const frame = (payload) => Buffer.concat([Buffer.from(payload.length < 126 ? [0x82, payload.length] : [0x82, 126, payload.length >> 8, payload.length & 0xff]), payload]);
+  // a WebSocket server that speaks RFB 3.8 and offers the given security types; `seen` collects what clients sent, unmasked
+  const wsVnc = (types, seen = []) => net.createServer((sock) => {
+    sock.on('error', () => {});
+    let upgraded = false; let buf = Buffer.alloc(0);
+    sock.on('data', (d) => {
+      buf = Buffer.concat([buf, d]);
+      if (!upgraded) {
+        const end = buf.indexOf('\r\n\r\n'); if (end < 0) return;
+        const head = buf.subarray(0, end).toString('latin1'); buf = buf.subarray(end + 4);
+        const key = (head.match(/\r\nSec-WebSocket-Key: (\S+)/) || [])[1];
+        if (!/^GET \/ HTTP\/1\.1\r\n/.test(head) || !key || !/\r\nUpgrade: websocket/.test(head) || !/\r\nSec-WebSocket-Protocol: binary/.test(head)) { sock.end('HTTP/1.1 400 Bad Request\r\n\r\n'); return; }
+        const accept = crypto.createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+        upgraded = true;
+        // the banner travels with the response, as it may on a real connection
+        sock.write(Buffer.concat([Buffer.from(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: binary\r\n\r\n`), frame(Buffer.from('RFB 003.008\n'))]));
+      }
+      while (buf.length >= 6 && buf.length >= 6 + (buf[1] & 0x7f)) {
+        const n = buf[1] & 0x7f; assert(buf[1] & 0x80, 'client frames are masked');
+        const payload = Buffer.from(buf.subarray(6, 6 + n)); for (let i = 0; i < n; i++) payload[i] ^= buf[2 + (i % 4)];
+        buf = buf.subarray(6 + n); seen.push(payload.toString('latin1'));
+        if (payload.toString('latin1') === 'RFB 003.008\n') sock.write(frame(Buffer.from([types.length, ...types])));
+      }
+    });
+  });
+  const listen = (srv, port) => new Promise((resolve) => { srv.once('error', () => resolve(false)); srv.listen(port, '127.0.0.1', () => resolve(true)); });
+  const seen = []; const open = wsVnc([1], seen); const password = wsVnc([2]); const web = net.createServer((sock) => { sock.on('error', () => {}); sock.on('data', () => sock.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n')); });
+  await listen(open, 0); await listen(web, 0);
+  let port = 0; // the analyzer asks for WebSocket VNC on ports 5700-5799 only: take a free one
+  for (let p = 5799; p >= 5720 && !port; p--) if (await listen(password, p)) port = p;
+  assert(port, 'no free port in 5720-5799 for the test server');
+  try {
+    const target = (srv, over) => ({ host: '127.0.0.1', ip: '127.0.0.1', port: srv.address().port, connectTimeout: 1500, readTimeout: 1500, connectRetries: 0, ...over });
+    assert.equal(await vnc.detect(target(open, { websocket: true })), true);
+    assert.equal(await vnc.detect(target(web, { websocket: true })), false, 'an HTTP server that does not upgrade');
+    const a = await vnc.analyze(target(open, { websocket: true }));
+    assert.deepEqual(a.protocolList, ['RFB 3.8', 'WebSocket']); assert.equal(a.encrypted, false); assert.equal(a.tls, false);
+    assert.deepEqual(a.details.securityTypes.map((x) => x.name), ['None']); assert.match(a.details.notes.join(' '), /WebSocket/);
+    assert.deepEqual(a.findings.map((f) => f.severity), ['critical', 'high']);
+    assert(seen.includes('RFB 003.008\n'), 'the client version went out in a masked frame');
+    // through the analyzer, on a 57xx port without any hint
+    const r = await new EndpointAnalyzer({ ...target(password), sni: null, hostIsName: false, names: [] }, { ...require('../src/store').DEFAULT_CONFIG, checkTrust: false, reverseDns: false }).run();
+    assert.equal(r.service, 'vnc'); assert.equal(r.grade, 'C'); assert.deepEqual(r.protocolList, ['RFB 3.8', 'WebSocket']);
+    assert.deepEqual(r.findings.map((f) => f.title), ['VNC Authentication (DES challenge-response) offered', 'No encrypted VNC security type offered']);
+  } finally { open.close(); password.close(); web.close(); }
+});
+
 // ---- protocol module test files ----
 const { execFileSync } = require('child_process');
 for (const f of fs.readdirSync(__dirname).filter((x) => x.endsWith('.test.js')).sort()) {

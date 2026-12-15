@@ -1,0 +1,156 @@
+'use strict';
+// Probes that confirm an unencrypted service whose client speaks first, so an open port is
+// named by what answers on it and not by its number: NFS and rpcbind (ONC RPC), iSCSI, AFP,
+// Network UPS Tools, apcupsd and libvirt. These are the storage and management ports of
+// NAS systems (Synology DSM, TrueNAS, Unraid). Each probe sends one harmless request (an
+// RPC NULL call, a status query, the first step of a discovery login) and never
+// credentials. It resolves to null when the answer is not the protocol's, else to
+// { banner, findings? }: what answered, and findings beyond "no encryption".
+const { connect, IO } = require('./tls/conn');
+
+/** One request on a new connection; resolves to what came back (empty when nothing did). */
+async function exchange(target, request, complete, timeout = 4000) {
+  let io;
+  try {
+    const sock = await connect(target.ip || target.host, target.port, target.connectTimeout || 5000, target.connectRetries ?? 0, target.stats);
+    io = new IO(sock, target.readTimeout || 6000);
+    io.write(request);
+    return (await io.read(complete, Math.min(timeout, target.readTimeout || 6000))).data;
+  } catch { return Buffer.alloc(0); } finally { if (io) io.close(); }
+}
+const u32s = (values) => { const b = Buffer.alloc(values.length * 4); values.forEach((v, i) => b.writeUInt32BE(v >>> 0, i * 4)); return b; };
+
+// ---- ONC RPC over TCP (RFC 5531): record marking, AUTH_NONE calls ----
+const RPC_PROGRAMS = { 100000: 'portmapper', 100003: 'nfs', 100005: 'mountd', 100011: 'rquotad', 100021: 'nlockmgr', 100024: 'status', 100227: 'nfs_acl' };
+const rpcCall = (xid, prog, vers, proc) => u32s([0x80000028, xid, 0, 2, prog, vers, proc, 0, 0, 0, 0]); // one 40-byte record: CALL, RPC version 2, no credentials
+/** The complete records of a record-marked stream, fragments joined. */
+function rpcRecords(buf) {
+  const out = []; let parts = [];
+  for (let o = 0; o + 4 <= buf.length;) {
+    const mark = buf.readUInt32BE(o); const len = mark & 0x7fffffff;
+    if (len > 1 << 20 || o + 4 + len > buf.length) break;
+    parts.push(buf.subarray(o + 4, o + 4 + len)); o += 4 + len;
+    if (mark & 0x80000000) { out.push(Buffer.concat(parts)); parts = []; }
+  }
+  return out;
+}
+/** An accepted reply: { xid, stat (0 success, 1 no such program, 2 version mismatch ...), body }, else null. */
+function rpcReply(rec) {
+  if (rec.length < 24 || rec.readUInt32BE(4) !== 1 || rec.readUInt32BE(8) !== 0) return null; // REPLY, MSG_ACCEPTED
+  const verf = rec.readUInt32BE(16); const o = 20 + ((verf + 3) & ~3);
+  if (verf > 400 || o + 4 > rec.length) return null;
+  return { xid: rec.readUInt32BE(0), stat: rec.readUInt32BE(o), body: rec.subarray(o + 4) };
+}
+async function rpc(target, calls) {
+  const data = await exchange(target, Buffer.concat(calls), (b) => rpcRecords(b).length >= calls.length);
+  return rpcRecords(data).map(rpcReply).filter(Boolean);
+}
+
+/** NFS: the NULL procedure of versions 3 and 4. */
+async function nfs(target) {
+  const asked = { 0x6e667303: 3, 0x6e667304: 4 };
+  const versions = new Set();
+  for (const r of await rpc(target, Object.entries(asked).map(([xid, v]) => rpcCall(Number(xid), 100003, v, 0)))) {
+    if (!asked[r.xid]) continue;
+    if (r.stat === 0) versions.add(asked[r.xid]);
+    else if (r.stat === 2 && r.body.length >= 8) for (let v = Math.max(2, r.body.readUInt32BE(0)); v <= Math.min(4, r.body.readUInt32BE(4)); v++) versions.add(v);
+  }
+  if (!versions.size) return null;
+  return { banner: `NFS ${[...versions].sort().map((v) => `v${v}`).join(', ')} (ONC RPC without transport encryption)` };
+}
+
+/** rpcbind / portmapper: NULL, then DUMP for the registered programs. */
+async function rpcbind(target) {
+  const replies = await rpc(target, [rpcCall(0x70626e01, 100000, 2, 0), rpcCall(0x70626e02, 100000, 2, 4)]);
+  if (!replies.some((r) => r.xid === 0x70626e01 && (r.stat === 0 || r.stat === 2))) return null;
+  const dump = replies.find((r) => r.xid === 0x70626e02 && r.stat === 0);
+  const programs = new Set(); // entries of { more, program, version, protocol, port }
+  if (dump) for (let o = 0; o + 20 <= dump.body.length && dump.body.readUInt32BE(o) === 1; o += 20) programs.add(dump.body.readUInt32BE(o + 4));
+  const names = [...programs].map((p) => RPC_PROGRAMS[p] || String(p));
+  return { banner: names.length ? `rpcbind lists ${names.length} RPC program${names.length === 1 ? '' : 's'}: ${names.slice(0, 10).join(', ')}${names.length > 10 ? ', ...' : ''}` : 'rpcbind (RPC portmapper)' };
+}
+
+/**
+ * iSCSI (RFC 7143): the first PDU of a discovery login that offers no authentication, and
+ * nothing else: a target picks from the initiator's list, so offering CHAP as well would not
+ * show whether it is required. The Login Response tells. The login is not continued.
+ */
+async function iscsi(target) {
+  const text = Buffer.from('InitiatorName=iqn.2001-04.com.example:encryption-scanner\0SessionType=Discovery\0AuthMethod=None\0', 'latin1');
+  const bhs = Buffer.alloc(48);
+  bhs[0] = 0x43; bhs[1] = 0x81; // Login Request, immediate; security negotiation, ready to move on to operational negotiation
+  bhs.writeUIntBE(text.length, 5, 3); // DataSegmentLength
+  Buffer.from('80e5c5010001', 'hex').copy(bhs, 8); // ISID of the "random" type
+  bhs.writeUInt32BE(1, 16); // Initiator Task Tag
+  const dataLen = (b) => b.readUIntBE(5, 3);
+  const d = await exchange(target, Buffer.concat([bhs, text, Buffer.alloc((4 - (text.length % 4)) % 4)]), (b) => b.length >= 48 && b.length >= 48 + dataLen(b));
+  if (d.length < 48 || (d[0] & 0x3f) !== 0x23) return null; // not a Login Response
+  const keys = d.subarray(48, 48 + dataLen(d)).toString('latin1').split('\0');
+  const auth = (keys.find((k) => k.startsWith('AuthMethod=')) || '').slice(11);
+  const code = `${d[36].toString(16).padStart(2, '0')}${d[37].toString(16).padStart(2, '0')}`; // status class and detail
+  const open = code === '0000' && auth !== 'Reject' && auth !== 'CHAP';
+  const status = open ? 'discovery without authentication'
+    : code === '0201' || auth === 'Reject' || auth === 'CHAP' ? 'discovery requires authentication'
+      : code === '0202' ? 'discovery refused: this initiator is not authorised' : `discovery login refused (status ${code})`;
+  const findings = open ? [{ severity: 'low', category: 'authentication', title: 'iSCSI discovery without CHAP authentication',
+    detail: 'Anyone who can reach the port can list the storage targets. Each target may still ask for CHAP before it gives access to its disks.' }] : [];
+  return { banner: `iSCSI target: ${status}`, findings };
+}
+
+/** AFP over TCP (DSI): DSIGetStatus returns the server information block without a login. */
+async function afp(target) {
+  const req = Buffer.concat([Buffer.from([0x00, 0x03]), Buffer.from('0001000000000000000200000000', 'hex'), Buffer.from([0x0f, 0x00])]); // request 1, 2 bytes: FPGetSrvrInfo
+  const d = await exchange(target, req, (b) => b.length >= 16 && b.length >= 16 + b.readUInt32BE(8));
+  if (d.length < 27 || d[0] !== 1 || d[1] !== 3) return null; // a DSI reply to DSIGetStatus
+  const p = d.subarray(16, 16 + d.readUInt32BE(8));
+  if (p.length < 11) return null;
+  const str = (o) => (o > 0 && o < p.length ? p.subarray(o + 1, o + 1 + p[o]).toString('latin1') : '');
+  const list = (o) => { // a count byte, then that many length-prefixed strings
+    const out = [];
+    if (o > 0 && o < p.length) for (let n = p[o], q = o + 1; n > 0 && q < p.length; n--, q += 1 + p[q]) out.push(str(q));
+    return out;
+  };
+  const versions = list(p.readUInt16BE(2)); const uams = list(p.readUInt16BE(4));
+  if (!versions.some((v) => /^AFP/i.test(v))) return null;
+  const findings = [];
+  if (uams.some((u) => /^Cleartxt Passwrd$/i.test(u))) findings.push({ severity: 'high', category: 'authentication', title: 'AFP offers cleartext password login',
+    detail: 'The "Cleartxt Passwrd" login method sends the password unencrypted. Disable it and allow only DHX2 or Kerberos.' });
+  if (uams.some((u) => /^DHCAST128$/i.test(u))) findings.push({ severity: 'medium', category: 'authentication', title: 'AFP offers DHX login (DHCAST128)',
+    detail: 'DHX protects the password with a 128-bit Diffie-Hellman exchange, which can be broken from a captured login. Allow only DHX2 or Kerberos.' });
+  const machine = str(p.readUInt16BE(0));
+  return { banner: `AFP server "${str(10)}"${machine ? ` (${machine})` : ''}: ${versions.join(', ')}${uams.length ? `; logins: ${uams.join(', ')}` : ''}`.slice(0, 300), findings };
+}
+
+/** Network UPS Tools (upsd): VER needs no login. */
+async function nut(target) {
+  const d = await exchange(target, 'VER\n', (b) => b.includes(0x0a));
+  const line = d.toString('latin1').split(/\r?\n/)[0];
+  return /^Network UPS Tools/i.test(line) ? { banner: line.slice(0, 200) } : null;
+}
+
+/** apcupsd's network information server: "status" returns length-prefixed lines, the first one "APC : ...". */
+async function apcupsd(target) {
+  const records = (b) => { const out = []; for (let o = 0; o + 2 <= b.length;) { const n = b.readUInt16BE(o); if (!n || o + 2 + n > b.length) break; out.push(b.subarray(o + 2, o + 2 + n).toString('latin1').trim()); o += 2 + n; } return out; };
+  const d = await exchange(target, Buffer.from('\0\x06status', 'latin1'), (b) => b.length > 8192 || (b.length >= 2 && b.readUInt16BE(b.length - 2) === 0) || records(b).some((l) => /^MODEL\s*:/.test(l)), 3000);
+  const lines = records(d);
+  if (!lines.length || !/^APC\s*:/.test(lines[0])) return null;
+  const model = (lines.find((l) => /^MODEL\s*:/.test(l)) || '').replace(/^MODEL\s*:\s*/, '');
+  return { banner: `apcupsd status server${model ? ` (UPS: ${model})` : ''}`.slice(0, 200) };
+}
+
+/** libvirt remote protocol: REMOTE_PROC_AUTH_LIST is answered before any login. */
+async function libvirt(target) {
+  const PROGRAM = 0x20008086;
+  const d = await exchange(target, u32s([28, PROGRAM, 1, 66, 0, 1, 0]), (b) => b.length >= 4 && b.length >= b.readUInt32BE(0)); // length, program, version, procedure, CALL, serial, status
+  if (d.length < 28 || d.readUInt32BE(4) !== PROGRAM || d.readUInt32BE(16) !== 1) return null; // a REPLY of the remote program
+  const types = [];
+  if (d.readUInt32BE(24) === 0 && d.length >= 32) for (let i = 0, n = Math.min(d.readUInt32BE(28), 8); i < n && 36 + i * 4 <= d.length; i++) types.push(d.readUInt32BE(32 + i * 4));
+  const names = types.map((t) => ({ 0: 'none', 1: 'SASL', 2: 'polkit' })[t] || `type ${t}`);
+  const findings = types.includes(0) ? [{ severity: 'critical', category: 'authentication', title: 'libvirt accepts connections without authentication',
+    detail: 'Anyone who can reach the port controls the hypervisor: its virtual machines, their disks and their consoles.' }] : [];
+  return { banner: `libvirt daemon over plain TCP${names.length ? `; authentication: ${names.join(', ')}` : ''}`, findings };
+}
+
+const PROBES = { nfs, rpcbind, iscsi, afp, nut, apcupsd, libvirt };
+
+module.exports = { PROBES, rpcCall, rpcRecords, rpcReply };

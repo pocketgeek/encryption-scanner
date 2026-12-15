@@ -12,6 +12,7 @@ const { parseCertificate, hostMatches } = require('./x509');
 const { grade, gradeFindings, worseGrade, sortFindings } = require('./grading');
 const { verifyChain } = require('./trust');
 const plain = require('./plaintext');
+const { PROBES: PLAIN_PROBES } = require('./plainprobes');
 const modules = require('./modules');
 const { analyzeSSH, sshBanner } = require('./ssh/ssh');
 const { analyzeRDP, isRDP } = require('./rdp/rdp');
@@ -99,6 +100,12 @@ class EndpointAnalyzer {
       try { b = await sshBanner(this.t, known === 'ssh' ? (this.t.readTimeout || 6000) : 1500); }
       catch (e) { throw new Error(`connection failed: ${e.message}`); }
       if (b) { this.t.service = 'ssh'; this.banner = b; return 'ssh'; }
+    }
+    // VNC over WebSocket, a virtual machine's browser console (QEMU: Unraid's 57xx ports). Asked first:
+    // the server waits for the HTTP upgrade and would let a TLS hello and the banner read time out.
+    if (!known && modules.moduleFor('tcp', 0, 'vnc', this.cfg)) {
+      const vnc = modules.load('vnc');
+      if (vnc && vnc.isWebSocketPort(this.t.port) && await vnc.detect({ ...this.t, websocket: true })) { this.t.service = 'vnc'; this.t.websocket = true; return 'module'; }
     }
     if (known && STARTTLS.has(known)) {
       if (await tryTLS(known)) { this.t.service = known; return true; }
@@ -340,7 +347,13 @@ class EndpointAnalyzer {
     let svc = plain.identify(this.t.port, known, this.bannerRaw);
     // Server-speaks-first protocols: only claim "no STARTTLS" when the server actually greeted us
     // (a silent/timeout preamble is a connectivity problem, not proof of missing TLS).
-    if (['smtp', 'ftp', 'imap', 'pop3', 'nntp', 'sieve', 'mysql', 'vmware-authd'].includes(svc) && !(this.bannerRaw && this.bannerRaw.length)) svc = null;
+    if (['smtp', 'ftp', 'imap', 'pop3', 'nntp', 'sieve', 'mysql', 'vmware-authd', 'rsync'].includes(svc) && !(this.bannerRaw && this.bannerRaw.length)) svc = null;
+    // Client-speaks-first storage and management protocols (NFS, iSCSI, AFP ...): named only when they answer their own probe
+    if (svc && PLAIN_PROBES[svc] && this.cfg.checkPlaintext !== false) {
+      const answer = await PLAIN_PROBES[svc](this.t);
+      this.probes++;
+      if (answer) { res.banner = answer.banner; this.plainFindings = answer.findings || []; } else svc = null;
+    }
     if (!svc || this.cfg.checkPlaintext === false) { res.note = 'Open port, no SSL/TLS detected'; return; }
     res.service = svc;
     res.plaintext = true;
@@ -498,7 +511,7 @@ class EndpointAnalyzer {
     const extra = [];
     if (res.proto) extra.push(...res.proto.findings);
     if (res.http) extra.push(...(res.tls ? plain.hstsFindings(res.http) : plain.httpFindings(res.http)));
-    if (res.plaintext) extra.push(...plain.plaintextFindings(res.service));
+    if (res.plaintext) extra.push(...plain.plaintextFindings(res.service), ...(this.plainFindings || []));
     if (!res.encrypted && (res.plaintext || (res.proto && res.proto.protocolList.length))) {
       // Reachable without encryption (plaintext service, or a module that found no encryption)
       res.findings = sortFindings(extra);

@@ -17,10 +17,14 @@ const DEFAULT_SERVICES = {
   902: 'vmware-authd', 5989: 'wbem-https',            // ESXi authentication daemon (console/NFC), CIM over HTTPS
   5480: 'https', 7444: 'https', 1514: 'syslog-tls',   // vCenter appliance management (VAMI), legacy SSO, syslog
   22443: 'https', 4172: 'pcoip',                      // VMware Horizon Blast Extreme, PCoIP
+  // NAS: Synology DSM, TrueNAS, Unraid
+  5001: 'https', 5006: 'https', 9901: 'https',        // Synology DSM, WebDAV and Surveillance Station over HTTPS
+  8081: 'https',                                      // TrueNAS WebDAV over HTTPS
+  3493: 'nut', 16514: 'libvirt-tls',                  // Network UPS Tools (STARTTLS), libvirt over TLS (Synology Virtual Machine Manager)
 };
 
 // Which services need a STARTTLS preamble (others are direct TLS).
-const STARTTLS = new Set(['smtp', 'pop3', 'imap', 'ftp', 'ldap', 'postgres', 'mysql', 'rdp', 'xmpp', 'nntp', 'sieve', 'vmware-authd']);
+const STARTTLS = new Set(['smtp', 'pop3', 'imap', 'ftp', 'ldap', 'postgres', 'mysql', 'rdp', 'xmpp', 'nntp', 'sieve', 'vmware-authd', 'nut']);
 
 /**
  * Runs the preamble on a connected socket. `io` provides readUntil(predicate, timeout)
@@ -122,6 +126,12 @@ async function negotiate(service, io, host) {
       const b = await io.readUntil((x) => /\r?\n/.test(text(x)));
       expect(b, /^220 VMware Authentication Daemon/i, 'VMware authd banner');
       if (!/SSL Required/i.test(text(b))) throw new Error('VMware authd does not require SSL');
+      return;
+    }
+    case 'nut': {
+      // Network UPS Tools: "OK STARTTLS", or "ERR FEATURE-NOT-CONFIGURED" when upsd has no certificate
+      io.write('STARTTLS\n');
+      expect(await io.readUntil((x) => /\n/.test(text(x))), /^OK STARTTLS/i, 'NUT STARTTLS');
       return;
     }
     case 'rdp': {

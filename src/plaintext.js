@@ -26,12 +26,24 @@ const PLAINTEXT = {
   'vmware-authd': ['high', 'VMware authd without SSL', 'The ESXi authentication daemon (console, NFC file copies) accepts logins in plaintext. Require SSL.'],
   slp: ['high', 'SLP (Service Location Protocol) exposed', 'Unauthenticated plaintext service discovery. On VMware ESXi it was the entry point for the ESXiArgs ransomware (CVE-2021-21974, CVE-2020-3992); disable slpd unless it is needed.'],
   wbem: ['medium', 'CIM/WBEM over plain HTTP', 'Hardware management (CIM-XML) requests and credentials in plaintext. Use 5989 (HTTPS) and disable 5988.'],
+  // Storage and management services of NAS systems. All but rsync are named only when a probe confirms them (plainprobes.js).
+  rsync: ['high', 'rsync daemon without encryption', 'Files are sent in plaintext, and module passwords are protected only by a weak challenge hash that can be cracked offline. Run rsync over SSH instead.'],
+  nfs: ['high', 'NFS without transport encryption', 'File contents travel in plaintext, and with the usual AUTH_SYS security the server trusts whatever user ID the client claims. Keep NFS on a trusted storage network, or require Kerberos privacy (krb5p) or RPC-with-TLS on every export.'],
+  rpcbind: ['low', 'RPC portmapper (rpcbind) reachable', 'Tells anyone which RPC services the host runs (NFS, mountd, lock manager) and on which ports. Reachable from the internet it is also abused for amplification attacks. Limit it to the hosts that mount shares.'],
+  iscsi: ['high', 'iSCSI without encryption', 'Whole disk volumes travel in plaintext; iSCSI has no encryption of its own, and CHAP logins can be cracked offline. Keep iSCSI on an isolated storage network or inside IPsec.'],
+  afp: ['high', 'AFP (Apple Filing Protocol) without encryption', 'File contents are sent in plaintext; only the login is protected, and weakly. AFP is deprecated: use SMB 3 with encryption.'],
+  nut: ['medium', 'Network UPS Tools without TLS', 'UPS status is readable by anyone, and monitoring logins are sent in plaintext; a login can order a shutdown. Limit the UPS server to the hosts that need it, or configure a certificate for STARTTLS.'],
+  apcupsd: ['low', 'apcupsd status server reachable', 'UPS model, serial number, load and event history are readable by anyone, in plaintext and without a login. Limit it to the hosts that need it.'],
+  libvirt: ['high', 'libvirt over plain TCP', 'Hypervisor management (virtual machines, their disks and consoles) without transport encryption. Use the TLS port (16514) or SSH.'],
   http: null, // handled by checkHTTP
 };
 
 const PORT_SERVICE = { 23: 'telnet', 513: 'rlogin', 514: 'rsh', 512: 'rexec', 6379: 'redis',
   80: 'http', 8080: 'http', 8000: 'http', 8008: 'http', 8888: 'http', 81: 'http', 9200: 'http', 27017: 'mongodb',
-  427: 'slp', 5988: 'wbem' };
+  427: 'slp', 5988: 'wbem',
+  // NAS: Synology DSM (5000), WebDAV (5005) and Surveillance Station (9900) over HTTP; TrueNAS S3 API and console (9000, 9001)
+  5000: 'http', 5005: 'http', 9900: 'http', 9000: 'http', 9001: 'http',
+  2049: 'nfs', 111: 'rpcbind', 3260: 'iscsi', 548: 'afp', 3493: 'nut', 3551: 'apcupsd', 16509: 'libvirt' };
 
 /** Identify a plaintext service from its port, hint and first bytes. */
 function identify(port, known, bannerBuf) {
@@ -40,6 +52,7 @@ function identify(port, known, bannerBuf) {
   if (/^HTTP\/1\.[01] \d{3}/.test(b)) return 'http';
   if (/^-NOAUTH|^-ERR .*(unknown command|wrong number)|^\+PONG/i.test(b)) return 'redis';
   if (/^220 VMware Authentication Daemon/i.test(b)) return 'vmware-authd';
+  if (/^@RSYNCD: \d/.test(b)) return 'rsync'; // the daemon greets with its protocol version, on any port
   if (known && (known in PLAINTEXT)) return known;
   if (PORT_SERVICE[port]) return PORT_SERVICE[port];
   if (/login:\s*$|username:\s*$/i.test(b)) return 'telnet';

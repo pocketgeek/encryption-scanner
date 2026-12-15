@@ -4,8 +4,11 @@
 //  * Security types list (3.7+) or the server-chosen type (3.3)
 //  * Tight (16) tunnel/auth capability lists, VeNCrypt (19) subtype list
 //  * wrap(): drive the RFB handshake up to the start of TLS so the TLS engine can run.
+//  * VNC over WebSocket, the transport of browser consoles (QEMU's built-in server, websockify)
 // Never authenticates and never sends credentials: each sub-probe disconnects as soon
 // as the server has listed what it offers.
+const crypto = require('crypto');
+const { EventEmitter } = require('events');
 const { connect } = require('../tls/conn');
 
 // IANA "RFB Security Types" + well-known vendor values.
@@ -104,6 +107,69 @@ class Stream {
 
 const u32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n >>> 0); return b; };
 
+// ---------------- VNC over WebSocket ----------------
+/** Ports where QEMU serves a virtual machine's console to the browser (Unraid: 5700 + display number). */
+const isWebSocketPort = (port) => port >= 5700 && port <= 5799;
+
+/**
+ * Upgrades a connection to WebSocket (RFC 6455) and resolves to a socket-like object that
+ * carries the RFB byte stream in binary frames. Rejects when the server does not upgrade.
+ */
+function webSocket(sock, target = {}) {
+  return new Promise((resolve, reject) => {
+    const key = crypto.randomBytes(16).toString('base64');
+    const accept = crypto.createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    const ws = new EventEmitter();
+    let buf = Buffer.alloc(0); let upgraded = false;
+    const fail = (e) => { clearTimeout(timer); sock.destroy(); reject(e); };
+    const timer = setTimeout(() => fail(new Error('WebSocket upgrade timed out')), Math.min(target.readTimeout || 8000, 8000));
+    const send = (opcode, payload) => { // frames from a client are masked
+      const mask = crypto.randomBytes(4); const n = payload.length;
+      const body = Buffer.from(payload);
+      for (let i = 0; i < n; i++) body[i] ^= mask[i % 4];
+      sock.write(Buffer.concat([n < 126 ? Buffer.from([0x80 | opcode, 0x80 | n]) : Buffer.from([0x80 | opcode, 0xfe, n >> 8, n & 0xff]), mask, body]));
+    };
+    ws.write = (b) => { for (let o = 0; o < b.length; o += 0xffff) send(2, b.subarray(o, o + 0xffff)); };
+    ws.destroy = () => sock.destroy();
+    const frames = () => {
+      for (;;) {
+        if (buf.length < 2) return;
+        let n = buf[1] & 0x7f; let o = 2;
+        if (n === 126) { if (buf.length < 4) return; n = buf.readUInt16BE(2); o = 4; }
+        else if (n === 127) { if (buf.length < 10) return; n = Number(buf.readBigUInt64BE(2)); o = 10; }
+        if (n > 1 << 24) { sock.destroy(); return; }
+        if (buf.length < o + n) return;
+        const opcode = buf[0] & 0x0f; const payload = buf.subarray(o, o + n);
+        buf = buf.subarray(o + n);
+        if (opcode === 8) { sock.destroy(); return; } // close
+        if (opcode === 9) send(10, payload); // ping: answer with a pong
+        else if (opcode <= 2 && n) ws.emit('data', payload);
+      }
+    };
+    sock.on('data', (d) => {
+      buf = Buffer.concat([buf, d]);
+      if (upgraded) return frames();
+      const end = buf.indexOf('\r\n\r\n');
+      if (end < 0) { if (buf.length > 16384) fail(new Error('no WebSocket upgrade')); return; }
+      const head = buf.subarray(0, end).toString('latin1'); buf = buf.subarray(end + 4);
+      if (!/^HTTP\/1\.1 101\b/.test(head) || (head.match(/\r\nsec-websocket-accept:\s*(\S+)/i) || [])[1] !== accept) return fail(new Error(`no WebSocket upgrade: ${head.split('\r\n')[0].slice(0, 80)}`));
+      upgraded = true; clearTimeout(timer); resolve(ws);
+      setImmediate(frames); // frames that came with the response: after the caller has attached its listeners
+    });
+    sock.on('close', () => (upgraded ? ws.emit('close') : fail(new Error('connection closed before the WebSocket upgrade'))));
+    sock.on('error', (e) => (upgraded ? ws.emit('error', e) : fail(e)));
+    const host = String(target.host || target.ip || 'localhost');
+    sock.write(`GET / HTTP/1.1\r\nHost: ${host.includes(':') ? `[${host}]` : host}:${target.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n`
+      + `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: binary\r\n\r\n`);
+  });
+}
+
+/** A connection to the server's RFB stream: the socket itself, or the WebSocket around it. */
+async function openSock(target) {
+  const sock = await connect(target.ip || target.host, target.port, target.connectTimeout || 5000, target.connectRetries ?? 0, target.stats);
+  return target.websocket ? webSocket(sock, target) : sock;
+}
+
 /** Parses "RFB xxx.yyy\n". Returns { major, minor, raw } or null. */
 function parseVersion(buf) {
   const m = /^RFB (\d{3})\.(\d{3})\n$/.exec(buf.toString('latin1'));
@@ -132,7 +198,7 @@ function replyVersion(v) {
 
 /** Connect, read banner, send our version, read the security types. Returns a session. */
 async function hello(target) {
-  const sock = await connect(target.ip || target.host, target.port, target.connectTimeout || 5000, target.connectRetries ?? 0, target.stats);
+  const sock = await openSock(target);
   const s = new Stream(sock, Math.min(target.readTimeout || 8000, 15000));
   try {
     const raw = await s.take(12);
@@ -259,7 +325,7 @@ const sevFinding = (findings) => (severity, category, title, detail) => findings
 async function detect(target) {
   let s;
   try {
-    const sock = await connect(target.ip || target.host, target.port, target.connectTimeout || 5000, target.connectRetries ?? 0, target.stats);
+    const sock = await openSock(target);
     s = new Stream(sock, Math.min(target.readTimeout || 8000, 15000));
     return !!parseVersion(await s.take(12));
   } catch { return false; } finally { if (s) s.close(); }
@@ -277,6 +343,10 @@ async function analyze(target, opts = {}) {
   details.banner = `RFB ${h.version.raw}`; details.version = h.version.raw; details.negotiatedVersion = h.negotiated;
   details.vendorHint = vendorHint(h.version);
   out.protocolList.push(`RFB ${h.negotiated.replace(/^00/, '').replace('.00', '.')}`);
+  if (target.websocket) {
+    out.protocolList.push('WebSocket');
+    details.notes.push('Reached over WebSocket (ws://), the transport of browser consoles such as noVNC: the RFB stream is carried in an unencrypted HTTP upgrade.');
+  }
   if (h.reason) {
     details.failureReason = h.reason;
     add('info', 'vnc', 'Server refused the connection before authentication', h.reason);
@@ -376,7 +446,7 @@ async function analyze(target, opts = {}) {
   }
 
   const path = pickTLS(h.types, vsub.length ? vsub : null);
-  if (path && h.negotiated !== '003.003') {
+  if (path && h.negotiated !== '003.003' && !target.websocket) { // the TLS engine does not speak WebSocket
     out.tls = true;
     details.tlsPath = { ...path, subtypeName: path.subtype ? vencName(path.subtype) : undefined };
     if (path.anonymous) {
@@ -388,5 +458,5 @@ async function analyze(target, opts = {}) {
   return out;
 }
 
-module.exports = { detect, analyze, wrap, parseVersion, vendorHint, replyVersion, pickTLS,
+module.exports = { detect, analyze, wrap, parseVersion, vendorHint, replyVersion, pickTLS, isWebSocketPort, webSocket,
   SEC_TYPES, VENCRYPT, ANON_SUITES, typeName, vencName };

@@ -13,7 +13,8 @@ const { DEFAULT_SERVICES } = require('./tls/starttls');
 const modules = require('./modules');
 const { detectIKE } = require('./ike/ike');
 const { pool, udpDetect, resolveExclusions } = require('./scanner');
-const { checkHTTP } = require('./plaintext');
+const { checkHTTP, PORT_SERVICE } = require('./plaintext');
+const { PROBES: PLAIN_PROBES } = require('./plainprobes');
 const { isRDP } = require('./rdp/rdp');
 
 // Curated well-known TCP ports (services worth knowing about on a typical network).
@@ -28,6 +29,7 @@ const COMMON_TCP = '1,7,9,13,17,19,20-23,25,26,37,42,43,49,53,69,70,79-90,99,100
   + '8222,8291,8333,8384,8443,8444,8500,8530,8531,8545,8834,8880,8883,8888,8899,9000,9001,9042,9043,9080,9090,9091,9092,9093,9100,9200,9300,'
   + '9418,9443,9500,9600,9800,9876,9898,9999,10000,10001,10050,10051,10250,10255,10443,11211,11371,15672,16992,16993,17000,18080,20000,'
   + '1514,4172,5480,5988,5989,7444,8006,8007,22443,'
+  + '3493,3551,5006,5510,5700-5703,6281,6690,8081,9900,9901,16509,16514,' // NAS: Synology DSM, TrueNAS, Unraid
   + '25565,27015,27017,27018,28017,30000,32400,37777,44818,47808,49152-49157,50000,50070,51820,55443,60000,61616,62078';
 
 // UDP ports with a payload that makes the service answer.
@@ -283,6 +285,12 @@ class Probe extends EventEmitter {
     };
     // The port's well-known protocol first (fewest odd packets to the server), then HTTP, then the rest
     const order = ['smb', 'mssql', 'pptp', 'kerberos', 'openvpn'];
+    // A storage or management protocol on its own port (NFS, iSCSI, AFP ...): ask it first
+    const storage = PORT_SERVICE[t.port];
+    if (PLAIN_PROBES[storage]) {
+      const answer = await PLAIN_PROBES[storage]({ ...t, connectRetries: 1 }).catch(() => null);
+      if (answer) return { service: storage, detail: answer.banner };
+    }
     const known = modules.TCP_PORTS[t.port];
     if (known) order.sort((a, b) => (b === known) - (a === known));
     if (!known) { const r = await tryHTTP(); if (r) return r; }

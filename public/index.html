@@ -159,7 +159,7 @@
           <label class="inline"><input type="checkbox" name="checkSSH"> Analyse SSH servers (algorithms, host keys, Terrapin)</label>
           <label class="inline"><input type="checkbox" name="checkRDP"> Analyse RDP (legacy RC4 security, NLA, encryption level) — also finds RDP on non-standard ports</label>
           <label class="inline"><input type="checkbox" name="checkIKE"> Analyse IPsec IKE over UDP (IKEv1/IKEv2 proposals, DH groups, Aggressive Mode)</label>
-          <label class="inline"><input type="checkbox" name="checkPlaintext"> Flag services with no encryption (telnet, r-services, FTP/mail/LDAP/DB without STARTTLS)</label>
+          <label class="inline"><input type="checkbox" name="checkPlaintext"> Flag services with no encryption (telnet, r-services, FTP/mail/LDAP/DB without STARTTLS, rsync/NFS/iSCSI/AFP)</label>
           <label class="inline"><input type="checkbox" name="checkHTTP"> HTTP → HTTPS redirect and HSTS</label>
           <label class="inline"><input type="checkbox" name="checkTrust"> Validate certificate chains against trusted CAs</label>
           <label class="inline"><input type="checkbox" name="tlsThroughWrappers"> Full TLS analysis inside SQL Server, VNC and OpenVPN</label>
