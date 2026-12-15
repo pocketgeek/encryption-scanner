@@ -138,7 +138,7 @@
           <textarea name="targets" rows="10" spellcheck="false"></textarea></label>
         <label>Exclude <span class="hint">same syntax, hosts never touched, however a scan reaches them: an excluded address is skipped even when a target name resolves to it, and an excluded name also excludes the addresses it resolves to. Ports are ignored here: the whole host is excluded.</span>
           <textarea name="exclude" rows="3" spellcheck="false"></textarea></label>
-        <label>Default TCP ports <span class="hint">used for targets without their own <code>:ports</code>; comma list, ranges (1-1024), service hints (2525/smtp, 8445/smb, 14330/mssql, 5999/vnc). STARTTLS: smtp, imap, pop3, ftp, ldap, xmpp, nntp, sieve, postgres, mysql, rdp. SSH, VNC and telnet are also recognised by their banner.</span>
+        <label>Default TCP ports <span class="hint">used for targets without their own <code>:ports</code>; comma list, ranges (1-1024), service hints (2525/smtp, 8445/smb, 14330/mssql, 5999/vnc, 8555/rtsp). STARTTLS: smtp, imap, pop3, ftp, ldap, xmpp, nntp, sieve, postgres, mysql, rdp. SSH, VNC and telnet are also recognised by their banner.</span>
           <textarea name="ports" rows="3" spellcheck="false"></textarea></label>
         <label>Default UDP ports <span class="hint">service hint picks the protocol: ike, ipmi, snmp, quic, dtls, openvpn (write <code>1194/udp/openvpn</code>), wireguard, kerberos. A UDP port is only reported when the protocol answers. In targets use e.g. <code>host:443,161/udp,500/udp/ike</code>.</span>
           <textarea name="udpPorts" rows="2" spellcheck="false"></textarea></label>
