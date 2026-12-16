@@ -16,6 +16,7 @@ const DEFAULT_SERVICES = {
   8006: 'https', 8007: 'https',                       // Proxmox VE web UI/API, Proxmox Backup Server
   902: 'vmware-authd', 5989: 'wbem-https',            // ESXi authentication daemon (console/NFC), CIM over HTTPS
   5480: 'https', 7444: 'https', 1514: 'syslog-tls',   // vCenter appliance management (VAMI), legacy SSO, syslog
+  8971: 'https',                                      // Frigate, the port with a login
   22443: 'https', 4172: 'pcoip',                      // VMware Horizon Blast Extreme, PCoIP
   // NAS: Synology DSM, TrueNAS, Unraid
   5001: 'https', 5006: 'https', 9901: 'https',        // Synology DSM, WebDAV and Surveillance Station over HTTPS

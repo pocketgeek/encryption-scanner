@@ -47,9 +47,10 @@ try {
   const camera = D.ports.slice(0, D.ports.indexOf(', 3268')); const old = without(camera, ['3389', '8006']);
   write({ ...D, ports: old, udpPorts: '500/ike, 161/snmp' }); let raw = read(); delete raw.defaultPortsSeen; write(raw);
   [c] = quiet(() => store.loadConfig()); const got = nums(c.ports);
-  for (const p of [3268, 6379, 9092, 5060, 5633, 6505]) assert(got.includes(p), `${p} is new`);
+  for (const p of [3268, 6379, 9092, 5060, 5633, 6505, 8123, 6053]) assert(got.includes(p), `${p} is new`);
   assert(!got.includes(3389) && !got.includes(8006), 'removed ports stay out'); assert(c.ports.startsWith(old), 'the list itself is kept as it was');
-  assert.deepEqual(nums(c.udpPorts, 'udp').sort((a, b) => a - b), [161, 500, 1434, 1701, 5060], 'a UDP list cut down to two entries is the user\'s own: no older defaults');
+  const older = [500, 4500, 623, 161, 1194, 443, 3391, 4433, 22443]; const newer = nums(D.udpPorts, 'udp').filter((x) => !older.includes(x)); assert(newer.includes(1434) && newer.includes(3671));
+  assert.deepEqual(nums(c.udpPorts, 'udp').sort((a, b) => a - b), [161, 500, ...newer].sort((a, b) => a - b), 'a UDP list cut down to two entries is the user\'s own: no older defaults');
   assert.deepEqual(new Set(got).size, got.length);
   // the first version's defaults: everything added since is new
   write({ ports: old.slice(0, old.indexOf(', 8007')), udpPorts: '500/ike, 4500/ike, 623/ipmi, 161/snmp' }); [c] = quiet(() => store.loadConfig());
@@ -59,7 +60,7 @@ try {
   write({ ports: '443, abc', udpPorts: '' }); [c] = quiet(() => store.loadConfig()); assert.equal(c.ports, '443, abc');
 
   // options: industrial protocols need an explicit yes, also in files that do not have the option
-  write({ ports: D.ports }); assert.equal(store.loadConfig().checkIndustrial, false); assert.equal(store.loadConfig().checkAdminAPIs, true); assert.equal(store.loadConfig().modules.sip, true);
+  write({ ports: D.ports }); assert.equal(store.loadConfig().checkIndustrial, false); assert.equal(store.loadConfig().checkAdminAPIs, true); assert.equal(store.loadConfig().checkHomeAutomation, true); assert.equal(store.loadConfig().modules.sip, true);
   // scans with and without them cover different ports, so they are not compared
   assert.notEqual(store.targetsKey({ ...D, checkIndustrial: true }), store.targetsKey(D)); assert.equal(store.targetsKey({ targets: 'a', ports: 'b', udpPorts: 'c' }), 'a|b|c', 'scans from before the option still match');
   console.log('ok - default ports: new ones are added once, with undo; removed ones stay out');

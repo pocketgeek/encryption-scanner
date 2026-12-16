@@ -31,14 +31,19 @@ const DEFAULT_CONFIG = {
     + '3268, 3269, 6379, 6380, 1521, 2484, 50000, 9042, 9142, 5984, 11211, 5671, 5672, 15671, 15672, 9092, 9094, 1883, 2181, 2375, 2376, 2380, 6443, 10255, '
     + '5985, 8172, 8530, 8531, 8140, 8200, 8500, 8501, 8089, 5601, 9401, 9419, 4848, 7001, 7002, 3200, 3299, 3300, 44300, 50001, 5060, 4786, 49, '
     // NICE contact centre: the Uptivity recording servers (by NICE's port tables), SIP with mutual TLS (CXone)
-    + '2007, 2012-2014, 3113, 5620, 5621, 5630, 5633, 5634, 5638, 5650, 6505, 20010, 25002, 30010, 50817, 5065',
+    + '2007, 2012-2014, 3113, 5620, 5621, 5630, 5633, 5634, 5638, 5650, 6505, 20010, 25002, 30010, 50817, 5065, '
+    // Home automation. Hubs: Home Assistant, Node-RED, Homebridge, Z-Wave JS (UI and server), Matter server, ESPHome dashboard, go2rtc, Frigate, Homematic
+    // (2001, 2010 and their TLS ports); Hubitat, openHAB, Domoticz, Zigbee2MQTT and Hue are on 80, 443 and 8080. Devices: ESPHome, Kasa, Yeelight, Tuya,
+    // HomeKit. Installers' systems: Lutron (8083, TLS), Control4, Crestron.
+    + '8123, 1880, 8581, 8091, 3000, 5580, 6052, 1984, 8971, 2001, 2010, 42001, 42010, 6053, 9999, 55443, 6668, 51826, 21063-21065, 8083, 5020, 5021, 41794-41797',
   // UDP endpoints: a port counts as open only when the protocol answers
-  udpPorts: '500/ike, 4500/ike, 623/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls, 1434/sqlbrowser, 5060/sip, 1701/l2tp',
+  udpPorts: '500/ike, 4500/ike, 623/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls, 1434/sqlbrowser, 5060/sip, 1701/l2tp, 3671/knx, 20002/kasa, 56700/lifx, 38899/wiz',
   modules: { smb: true, mssql: true, kerberos: true, vnc: true, pptp: true, openvpn: true, ipmi: true, snmp: true, dtls: true, quic: true, wireguard: true, sqlbrowser: true, sip: true, l2tp: true },
   checkIndustrial: false,       // Modbus, Siemens S7, OPC UA and BACnet, and their ports: off, as old controllers can fault on any scan
   checkPlaintext: true,         // flag services reachable without encryption (telnet, FTP/IMAP/... without STARTTLS)
   checkHTTP: true,              // HTTP->HTTPS redirect, HSTS
   checkAdminAPIs: true,         // admin APIs that answer without a login (Docker, kubelet, etcd, Elasticsearch, Consul), WinRM logins, AD CS web enrolment
+  checkHomeAutomation: true,    // home automation: hubs that answer without a login (hubs.js), and the devices with protocols of their own (src/home)
   checkLDAPBinding: true,       // LDAPS channel binding of domain controllers; leaves up to two failed logins of a made-up user in their log
   checkTrust: true,             // validate certificate chains against the system CA store
   tlsThroughWrappers: true,     // full TLS analysis inside SQL Server / VNC / OpenVPN
@@ -90,7 +95,7 @@ function sanitize(input) {
     c[k] = Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : DEFAULT_CONFIG[k];
   }
   for (const k of ['enumerateCiphers', 'serverPreference', 'enumerateGroups', 'checkCompression', 'checkFallback', 'checkSSH', 'checkRDP', 'checkIKE', 'scanAllAddresses', 'reverseDns', 'dnsQueryAll', 'ipv6',
-    'checkPlaintext', 'checkHTTP', 'checkAdminAPIs', 'checkLDAPBinding', 'checkIndustrial', 'checkTrust', 'tlsThroughWrappers']) c[k] = !!c[k];
+    'checkPlaintext', 'checkHTTP', 'checkAdminAPIs', 'checkHomeAutomation', 'checkLDAPBinding', 'checkIndustrial', 'checkTrust', 'tlsThroughWrappers']) c[k] = !!c[k];
   c.modules = Object.fromEntries(Object.keys(DEFAULT_CONFIG.modules).map((m) => [m, (c.modules || {})[m] !== false]));
   c.protocols = Object.fromEntries(Object.keys(DEFAULT_CONFIG.protocols).map((p) => [p, !!(c.protocols || {})[p]]));
   if (!['auto', 'always', 'never'].includes(c.tls13Cert)) c.tls13Cert = 'auto';

@@ -2,7 +2,9 @@
 // "Missing encryption" checks: services that are reachable without any encryption.
 // Also HTTP -> HTTPS redirect and HSTS for web servers.
 const https = require('https');
+const zlib = require('zlib');
 const { connect, IO } = require('./tls/conn');
+const { hubOfPage } = require('./hubs');
 
 // Service -> what is exposed when it runs without TLS
 const PLAINTEXT = {
@@ -74,8 +76,9 @@ const PORT_SERVICE = { 23: 'telnet', 513: 'rlogin', 514: 'rsh', 512: 'rexec', 63
 const ASK_FIRST = new Set(['sap', 'smartinstall', 'tacacs', 'oracle', 'db2', 'amqp', 'kafka', 'mqtt', 'memcached']);
 
 // What private protocols that cannot be confirmed usually have on a port: said in the note of an
-// unrecognised port, never used as its name. NICE Uptivity (call recording), by its port tables.
-const PORT_USE = { 2007: 'NICE Uptivity On-Demand', 2013: 'NICE Uptivity CTI Core', 5620: 'the NICE Uptivity API server', 5621: 'the NICE Uptivity API server (events)',
+// unrecognised port, never used as its name. Home control, and NICE Uptivity (call recording) by its port tables.
+const PORT_USE = { 6668: 'a Tuya smart device (protocol 3.4 or later)', 5020: 'the Control4 director', 5021: 'the Control4 director (TLS)',
+  41794: 'Crestron control (CIP)', 41795: 'the Crestron console (CTP)', 41796: 'Crestron control (secure CIP)', 41797: 'the Crestron console (secure CTP)', 2007: 'NICE Uptivity On-Demand', 2013: 'NICE Uptivity CTI Core', 5620: 'the NICE Uptivity API server', 5621: 'the NICE Uptivity API server (events)',
   5630: 'NICE Uptivity live monitoring', 5633: 'NICE Uptivity screen recording', 5634: 'the NICE Uptivity desktop analytics script server', 5638: 'the NICE Uptivity logger service',
   5650: 'the NICE Uptivity web socket server (playback)', 6505: 'the NICE Uptivity service manager', 25002: 'NICE Uptivity speech analytics', 50817: 'the NICE Uptivity info broker' };
 
@@ -135,9 +138,15 @@ async function httpRequest(target, path, post) {
       const name = line.slice(0, k).trim().toLowerCase(); (headers[name] = headers[name] || []).push(line.slice(k + 1).trim());
     }
     const raw = i < 0 ? Buffer.alloc(0) : r.data.subarray(i + 4, i + 4 + MAX_BODY);
-    const body = (/chunked/i.test((headers['transfer-encoding'] || []).join()) ? dechunk(raw) : raw).toString('utf8');
+    const body = unzip(/chunked/i.test((headers['transfer-encoding'] || []).join()) ? dechunk(raw) : raw, headers['content-encoding']).toString('utf8');
     return { status: Number(m[1]), headers, body };
   } catch (e) { return { error: e.message }; } finally { if (io) io.close(); }
+}
+
+/** Small devices store their pages compressed, and send them so without being asked to. */
+function unzip(b, encoding) {
+  if (!/\bgzip\b/i.test((encoding || []).join())) return b;
+  try { return zlib.gunzipSync(b, { finishFlush: zlib.constants.Z_SYNC_FLUSH, maxOutputLength: 4 * MAX_BODY }); } catch { return b; }
 }
 
 /** The content of a body sent with "Transfer-Encoding: chunked", as far as it was received. */
@@ -236,6 +245,9 @@ async function checkHTTP(target) {
     }
     if (r.status === 401) out.auth = authChallenge(r.headers);
     if (!out.auth) out.login = loginForm(r.body, base + path);
+    const hub = hubOfPage({ server: (r.headers.server || [])[0], body: r.body });
+    if (hub) out.hub = hub;
+    if (/application\/hap\+json/i.test((r.headers['content-type'] || [])[0] || '') || (r.status >= 400 && !r.headers.server && !r.headers['www-authenticate'] && !/<html/i.test(r.body))) out.bare = true;
     break;
   }
   return out;
@@ -260,6 +272,9 @@ function httpFindings(h) {
         detail: `The page${at} has a password field. Its form posts to HTTPS, but the page itself can be altered in transit to send the password elsewhere. Serve the page over HTTPS.` }
       : { severity: 'critical', category: 'plaintext', title: 'Login form over plain HTTP',
         detail: `The page${at} has a password field that is submitted over plain HTTP, so usernames and passwords can be read on the network. Serve it over HTTPS.` });
+  } else if (h.login?.kind === 'service') {
+    out.push({ severity: 'critical', category: 'plaintext', title: `${h.login.title} login over plain HTTP`,
+      detail: `${h.login.title} asks for a username and password, which are sent over plain HTTP and can be read on the network, as can the session after the login. Serve it over HTTPS.` });
   } else if (h.login?.kind === 'title' || h.login?.kind === 'script') {
     const why = h.login.kind === 'title' ? `is titled "${h.login.title}"` : `runs a login script (${h.login.hint})`;
     out.push({ severity: 'high', category: 'plaintext', title: 'Login page over plain HTTP (likely)',
@@ -317,8 +332,18 @@ function checkHSTS(target) {
     }, (res) => {
       const hsts = res.headers['strict-transport-security'] || null;
       const maxAge = hsts ? Number((hsts.match(/max-age\s*=\s*"?(\d+)/i) || [])[1] ?? NaN) : null;
-      resolve({ status: res.statusCode, server: res.headers['server'] || null, hsts, maxAge, includeSubDomains: !!hsts && /includesubdomains/i.test(hsts), preload: !!hsts && /preload/i.test(hsts) });
-      res.destroy();
+      const out = { status: res.statusCode, server: res.headers['server'] || null, hsts, maxAge, includeSubDomains: !!hsts && /includesubdomains/i.test(hsts), preload: !!hsts && /preload/i.test(hsts) };
+      // the start of the page, for what it looks like (hubs.js)
+      let page = Buffer.alloc(0); let timer = null;
+      const done = () => {
+        clearTimeout(timer);
+        const hub = hubOfPage({ server: out.server, body: unzip(page, [res.headers['content-encoding'] || '']).toString('utf8') });
+        resolve(hub ? { ...out, hub } : out); res.destroy();
+      };
+      if (res.statusCode !== 200 || !/html/i.test(res.headers['content-type'] || 'html')) { done(); return; }
+      timer = setTimeout(done, 2000);
+      res.on('data', (d) => { page = Buffer.concat([page, d]); if (page.length > 65536) done(); });
+      res.on('end', done); res.on('error', done); res.on('close', done);
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', (e) => resolve({ error: e.message }));

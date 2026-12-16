@@ -1,12 +1,14 @@
 'use strict';
 // Checks on web ports, over HTTP and HTTPS alike, for access that a login should have stopped:
 // admin APIs that answer anyone (Docker, kubelet, etcd, Elasticsearch, Consul), WinRM's logins,
-// and the web enrolment pages of Active Directory Certificate Services. They only read what
-// shows whether a login is required, and never send credentials.
+// the web enrolment pages of Active Directory Certificate Services, and home automation hubs
+// (hubs.js). They only read what shows whether a login is required, and never send credentials.
 const https = require('https');
 const crypto = require('crypto');
 const { httpRequest, hostHeader, authChallenge } = require('./plaintext');
 const { identifyWinRM } = require('./corpprobes');
+const { HUBS, HUB_PORTS } = require('./hubs');
+const { greeting } = require('./wsgreeting');
 
 const MAX_BODY = 64 * 1024;
 
@@ -77,26 +79,33 @@ const APIS = {
       const r = await get('/v1/agent/self'); const j = json(r);
       return r.status === 200 && j.Config?.Datacenter ? { version: text(j.Config.Version), open: true } : refused(r) && /permission denied|ACL/i.test(r.body) ? { open: false } : null;
     } },
+  ...HUBS,
 };
-const API_PORTS = { 2375: 'docker', 2376: 'docker', 10250: 'kubelet', 10255: 'kubelet', 2379: 'etcd', 9200: 'elasticsearch', 8500: 'consul', 8501: 'consul' };
+const API_PORTS = { ...HUB_PORTS, 2375: 'docker', 2376: 'docker', 10250: 'kubelet', 10255: 'kubelet', 2379: 'etcd', 9200: 'elasticsearch', 8500: 'consul', 8501: 'consul' };
 const HINTS = { 'docker-tls': 'docker' };
 
-/** The API to expect on a port: by the service hint when it names one, else by the port number. */
-function apiFor(port, hint) {
-  const name = HINTS[hint] || hint;
-  return APIS[name] ? name : hint && !/^(https?|tls)$/.test(hint) ? null : API_PORTS[port] || null;
+/**
+ * The APIs to ask for on a port: the one the service hint names, else the one its page looks like
+ * (http.hub, see hubs.js) and the one that usually has the port number. Without those switched off.
+ */
+function apisFor(port, hint, cfg = {}, http = null) {
+  const on = (name) => (HUBS[name] ? cfg.checkHomeAutomation !== false : cfg.checkAdminAPIs !== false);
+  const named = HINTS[hint] || hint;
+  const names = APIS[named] ? [named] : hint && !/^(https?|tls)$/.test(hint) ? [] : [http?.hub, API_PORTS[port]];
+  return [...new Set(names)].filter((name) => name && on(name));
 }
 
 async function checkAPI(name, target, tls) {
   const api = APIS[name];
-  const r = await api.check(requester(target, tls)).catch(() => null);
+  const r = await api.check(requester(target, tls), (path, enough) => greeting(target, path, tls, enough)).catch(() => null);
   if (!r) return null;
   const readOnly = name === 'kubelet' && target.port === 10255;
   const label = r.label || api.label;
-  return { banner: `${label}${r.version ? ` ${r.version}` : ''}${r.open ? ': answers without a login' : r.open === false ? ': login required' : ''}`,
-    findings: !r.open ? [] : [readOnly
+  return { banner: `${label}${r.version ? ` ${r.version}` : ''}${r.open ? `: ${api.openBanner || 'answers without a login'}` : r.open === false ? ': login required' : ''}`,
+    login: r.login ? label : null,
+    findings: [...(r.findings || []), ...(!r.open ? [] : [readOnly
       ? { severity: 'high', category: 'authentication', title: 'Kubelet read-only port open', detail: 'Anyone who can reach the port can list the node\'s pods with their settings, which often include passwords in environment variables. Set readOnlyPort to 0.' }
-      : { severity: 'critical', category: 'authentication', title: api.title.replace('Elasticsearch', label), detail: api.detail }] };
+      : { severity: api.severity || 'critical', category: 'authentication', title: api.title.replace('Elasticsearch', label), detail: api.detail }])] };
 }
 
 /** WinRM over HTTPS (5986): which logins it takes. */
@@ -123,4 +132,4 @@ async function checkCertsrv(target, tls) {
     : { severity: 'critical', category: 'authentication', title: 'AD CS web enrolment over plain HTTP (ESC8)', detail: 'An attacker who gets a domain controller or administrator to log in to them can relay that NTLM login to /certsrv/, obtain a certificate in its name and take over the domain. Switch to HTTPS with Extended Protection required and NTLM disabled, or remove the role.' }] };
 }
 
-module.exports = { APIS, API_PORTS, apiFor, checkAPI, checkWinRM, checkCertsrv, httpsRequest };
+module.exports = { APIS, API_PORTS, apisFor, checkAPI, checkWinRM, checkCertsrv, httpsRequest };

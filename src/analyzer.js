@@ -296,7 +296,11 @@ class EndpointAnalyzer {
     if (held) { res.note = held; res.notProbed = true; return this._finish(res, started); }
     try {
       let isTLS;
-      const mod = modules.moduleFor('tcp', this.t.port, this.t.service, this.cfg);
+      let mod = modules.moduleFor('tcp', this.t.port, this.t.service, this.cfg);
+      if (mod && modules.REGISTRY[mod].home && !this.t.service) { // a port that other services have as well
+        this.probes++;
+        if (!(await modules.load(mod).detect({ ...this.t, transport: 'tcp' }))) mod = null;
+      }
       if (mod) isTLS = await this.runModule(mod, res);
       else {
         isTLS = await this.detect();
@@ -378,9 +382,14 @@ class EndpointAnalyzer {
     if (svc === 'http' || (!svc && !greeted)) {
       const http = await plain.checkHTTP(this.t);
       this.probes++;
+      const { bare } = http; delete http.bare;
+      if (bare && modules.isEnabled('homekit', this.cfg) && (this.probes++, await modules.load('homekit').detect(this.t))) {
+        await this.runModule('homekit', res); // HTTP only to look at: what matters is encrypted inside it
+        return;
+      }
       if (http.status != null) { svc = 'http'; res.http = http; } else {
         const second = plain.SECOND_SERVICE[this.t.port]; // a camera's own protocol on a port it shares with web servers?
-        svc = second ? await ask(second) : null;
+        svc = second ? await ask(second) : await this.webChecks(res, false, true); // or a hub that only speaks WebSocket
       }
     }
     if (!svc) { const use = plain.PORT_USE[this.t.port]; res.note = `Open port, no SSL/TLS detected${use ? `. By its number, possibly ${use}` : ''}`; return; }
@@ -395,20 +404,27 @@ class EndpointAnalyzer {
     }
     if (res.http) {
       const api = await this.webChecks(res, false);
-      if (api) res.service = api; // it answered as that API: more telling than "http"
+      if (api) res.service = api; // it answered as that API or hub: more telling than "http"
     }
   }
 
   /**
-   * Admin APIs, WinRM and AD certificate enrolment on a port that speaks HTTP or HTTPS: adds
-   * their findings, and what answered as the banner. Returns the name of the admin API, if any.
+   * Admin APIs, home automation hubs, WinRM and AD certificate enrolment on a port that speaks
+   * HTTP, HTTPS or WebSocket: adds their findings, and what answered as the banner. Returns the
+   * name of the API or hub, if any. `silent`: only the hubs that do not answer plain HTTP requests.
    */
-  async webChecks(res, tls) {
-    if (this.cfg.checkAdminAPIs === false || this.signal.aborted) return null;
+  async webChecks(res, tls, silent = false) {
+    if (this.signal.aborted) return null;
     const run = async (key, fn) => { if (!(key in this.once)) { this.probes += 2; this.once[key] = await fn().catch(() => null); } return this.once[key]; };
     const add = (r) => { if (r) { res.banner = [res.banner, r.banner].filter(Boolean).join('; ').slice(0, 300); this.accessFindings = [...(this.accessFindings || []), ...r.findings]; } return r; };
-    const api = webchecks.apiFor(this.t.port, this.hint);
-    if (api) return add(await run(api, () => webchecks.checkAPI(api, this.t, tls))) ? api : null;
+    for (const api of webchecks.apisFor(this.t.port, this.hint, this.cfg, res.http).filter((x) => !silent || webchecks.APIS[x].silent)) {
+      const r = add(await run(api, () => webchecks.checkAPI(api, this.t, tls)));
+      if (!r) continue;
+      // its login page is built by script: now it is known to be there
+      if (!tls && r.login && res.http && !res.http.auth && res.http.login?.kind !== 'form') res.http.login = { kind: 'service', title: r.login };
+      return api;
+    }
+    if (this.cfg.checkAdminAPIs === false || silent) return null;
     if (tls && (this.hint ? /^winrm/.test(this.hint) : this.t.port === 5986)) add(await run('winrm', () => webchecks.checkWinRM(this.t)));
     else if (/Microsoft-(IIS|HTTPAPI)/i.test(res.http?.server || '')) add(await run('certsrv', () => webchecks.checkCertsrv(this.t, tls)));
     return null;
@@ -597,7 +613,7 @@ class EndpointAnalyzer {
   }
 }
 
-/** UDP protocol-module endpoint (IPMI, SNMP, DTLS, QUIC, OpenVPN, WireGuard, Kerberos, SQL Server Browser, SIP, L2TP, BACnet). */
+/** UDP protocol-module endpoint (IPMI, SNMP, DTLS, QUIC, OpenVPN, WireGuard, Kerberos, SQL Server Browser, SIP, L2TP, BACnet, KNX, smart lights and plugs). */
 async function analyzeUDPModule(name, target, cfg, ctx = {}) {
   const started = Date.now();
   const res = { host: target.host, ip: target.ip, port: target.port, transport: 'udp', service: name, tls: false,

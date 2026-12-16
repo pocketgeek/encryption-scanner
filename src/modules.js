@@ -29,6 +29,16 @@ const REGISTRY = {
   s7:        { path: './industrial/s7', label: 'Siemens S7', tcp: [102], industrial: true },
   opcua:     { path: './industrial/opcua', label: 'OPC UA', tcp: [4840], industrial: true },
   bacnet:    { path: './industrial/bacnet', label: 'BACnet', udp: [47808], industrial: true },
+  // Home automation devices (the hubs are in hubs.js): one option for all, checkHomeAutomation, which is on by default.
+  // Their TCP ports are not theirs alone: without a service hint they are asked first, and the port is examined like any other when they do not answer.
+  esphome:   { path: './home/esphome', label: 'ESPHome', tcp: [6053], home: true },
+  homekit:   { path: './home/homekit', label: 'HomeKit', tcp: [51826, 21063, 21064, 21065], home: true },
+  kasa:      { path: './home/kasa', label: 'TP-Link Kasa/Tapo', tcp: [9999], udp: [9999, 20002], home: true },
+  tuya:      { path: './home/tuya', label: 'Tuya', tcp: [6668], home: true },
+  yeelight:  { path: './home/yeelight', label: 'Yeelight', tcp: [55443], home: true },
+  lifx:      { path: './home/lifx', label: 'LIFX', udp: [56700], home: true },
+  wiz:       { path: './home/wiz', label: 'WiZ', udp: [38899], home: true },
+  knx:       { path: './home/knx', label: 'KNX', udp: [3671], home: true },
 };
 
 const TCP_PORTS = {}; const UDP_PORTS = {};
@@ -50,8 +60,8 @@ function load(name) {
   return mod;
 }
 
-/** Is this module switched on? Industrial ones share one option, which must be set; the others are on unless switched off. */
-const isEnabled = (name, cfg = {}) => (REGISTRY[name]?.industrial ? cfg.checkIndustrial === true : cfg.modules?.[name] !== false);
+/** Is this module switched on? Industrial ones share one option, which must be set, and those of home automation another; the others are on unless switched off. */
+const isEnabled = (name, cfg = {}) => (REGISTRY[name]?.industrial ? cfg.checkIndustrial === true : REGISTRY[name]?.home ? cfg.checkHomeAutomation !== false : cfg.modules?.[name] !== false);
 
 /** Which module (if any) handles this endpoint: explicit hint first, then well-known port. */
 function moduleFor(transport, port, hint, cfg = {}) {

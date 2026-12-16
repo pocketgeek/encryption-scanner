@@ -11,7 +11,7 @@ const { analyzeIKEEndpoint, analyzeUDPModule, analyzeSites } = require('./analyz
 
 async function main() {
   const args = process.argv.slice(2);
-  if (!args.length) { console.error('usage: node src/cli.js host[:port] [--udp] [--service smtp|ssh|rdp|ike|smb|mssql|vnc|ipmi|snmp|quic|dtls|openvpn|sip|sqlbrowser|l2tp|...] [--sni name] [--industrial] [--json] [--quick]'); process.exit(2); }
+  if (!args.length) { console.error('usage: node src/cli.js host[:port] [--udp] [--service smtp|ssh|rdp|ike|smb|mssql|vnc|ipmi|snmp|quic|dtls|openvpn|sip|sqlbrowser|l2tp|esphome|knx|hubitat|...] [--sni name] [--industrial] [--json] [--quick]'); process.exit(2); }
   const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
   let target = args[0]; let port = 443;
   const v6 = target.match(/^\[(.+)\](?::(\d+))?$/);
@@ -33,7 +33,7 @@ async function main() {
   const ctx = { log: (m) => process.stderr.write(`${m}\n`) };
   const udp = args.includes('--udp') || UDP_SERVICES.has(opt('--service'));
   const udpSvc = opt('--service') || require('./modules').UDP_PORTS[port];
-  if (udp && !udpSvc) { console.error('UDP needs --service (ike, ipmi, snmp, quic, dtls, openvpn, wireguard, kerberos, sqlbrowser, sip, l2tp, bacnet)'); process.exit(2); }
+  if (udp && !udpSvc) { console.error('UDP needs --service (ike, ipmi, snmp, quic, dtls, openvpn, wireguard, kerberos, sqlbrowser, sip, l2tp, knx, kasa, lifx, wiz, bacnet)'); process.exit(2); }
   const held = udp && holdBack('udp', port, opt('--service'), cfg);
   if (held) { console.log(held); return; }
   const r = !udp ? await new EndpointAnalyzer(t, cfg, ctx).run()

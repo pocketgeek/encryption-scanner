@@ -15,9 +15,9 @@ const PROTOS = [...TLS_PROTOS, 'RDP-STD', 'SSH-1', 'SSH-2', 'IKEv1', 'IKEv2'];
 // Protocols reported by the other modules (SMB, SQL Server, DTLS, QUIC, SNMP, IPMI, ...): status by name.
 function protoStatusOf(p) {
   if (PROTO_STATUS[p]) return PROTO_STATUS[p];
-  if (/^(SMB1|PPTP|SNMPv1|SNMPv2c|IPMI ?1\.5|DTLS ?1\.0$|SIP$|L2TP|Modbus|S7comm|ISO-on-TCP|BACnet)/i.test(p)) return /SMB1|PPTP|IPMI|Modbus/i.test(p) ? 'critical' : 'serious';
-  if (/^(SMB ?2|IPMI ?2|VNC)/i.test(p)) return 'warning';
-  if (/^(SMB ?3|DTLS ?1\.[23]|QUIC|SNMPv3|Kerberos|OpenVPN|WireGuard|TDS ?8)/i.test(p)) return 'good';
+  if (/^(SMB1|PPTP|SNMPv1|SNMPv2c|IPMI ?1\.5|DTLS ?1\.0$|SIP$|L2TP|Modbus|S7comm|ISO-on-TCP|BACnet|KNXnet|ESPHome \(plain|Kasa|Tuya 3\.1|LIFX|WiZ|Yeelight)/i.test(p)) return /SMB1|PPTP|IPMI|Modbus/i.test(p) ? 'critical' : 'serious';
+  if (/^(SMB ?2|IPMI ?2|VNC|TP-Link|Tuya)/i.test(p)) return 'warning';
+  if (/^(SMB ?3|DTLS ?1\.[23]|QUIC|SNMPv3|Kerberos|OpenVPN|WireGuard|TDS ?8|ESPHome|HomeKit|KNX IP Secure)/i.test(p)) return 'good';
   return 'neutral';
 }
 const allProtos = () => {
@@ -691,7 +691,7 @@ pf.addEventListener('submit', async (e) => {
 $('#probeStop').addEventListener('click', () => probeState.current && api(`/api/probe/${probeState.current}/stop`, { method: 'POST' }));
 
 // Services the scanner analyses on UDP (others, e.g. DNS/NTP, have no encryption to rate)
-const UDP_SCANNABLE = new Set(['ike', 'ike-natt', 'ipmi', 'snmp', 'quic', 'dtls', 'rdp-udp (dtls)', 'coap-dtls', 'openvpn', 'wireguard', 'sqlbrowser', 'sip', 'l2tp', 'bacnet']);
+const UDP_SCANNABLE = new Set(['ike', 'ike-natt', 'ipmi', 'snmp', 'quic', 'dtls', 'rdp-udp (dtls)', 'coap-dtls', 'openvpn', 'wireguard', 'sqlbrowser', 'sip', 'l2tp', 'bacnet', 'knx', 'kasa', 'lifx', 'wiz']);
 const DEFAULT_PORT_SVC = { 22: 'ssh', 25: 'smtp', 587: 'smtp', 110: 'pop3', 143: 'imap', 21: 'ftp', 389: 'ldap', 5432: 'postgres', 3306: 'mysql', 3389: 'rdp', 445: 'smb', 139: 'smb', 1433: 'mssql', 88: 'kerberos', 1723: 'pptp', 1194: 'openvpn', 5060: 'sip' };
 const HINTABLE = new Set(['ssh', 'smtp', 'pop3', 'imap', 'ftp', 'ldap', 'postgres', 'mysql', 'rdp', 'xmpp', 'nntp', 'sieve', 'vnc', 'smb', 'mssql', 'telnet', 'http']);
 function probeHint(e) {
