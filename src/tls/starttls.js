@@ -22,6 +22,11 @@ const DEFAULT_SERVICES = {
   8081: 'https',                                      // TrueNAS WebDAV over HTTPS
   3493: 'nut', 16514: 'libvirt-tls',                  // Network UPS Tools (STARTTLS), libvirt over TLS (Synology Virtual Machine Manager)
   322: 'rtsps', 7441: 'rtsps',                        // IP cameras: RTSP over TLS (UniFi Protect on 7441)
+  // Corporate networks: web consoles and APIs, databases and brokers over TLS
+  4848: 'https', 5601: 'https', 7002: 'https', 8089: 'https', 8140: 'https', 8172: 'https', 8200: 'https', // GlassFish, Kibana, WebLogic, Splunk, Puppet, IIS Web Deploy, Vault
+  8501: 'consul', 8531: 'https', 9419: 'https', 15671: 'https', 44300: 'https', 50001: 'https',            // Consul, WSUS, Veeam, RabbitMQ, SAP
+  30010: 'https', 5065: 'sips', // NICE Uptivity (metrics for tickers), NICE CXone (SIP with mutual TLS)
+  2484: 'oracle-tls', 6380: 'redis-tls', 9094: 'kafka-tls', 9142: 'cassandra-tls',
 };
 
 // Which services need a STARTTLS preamble (others are direct TLS).

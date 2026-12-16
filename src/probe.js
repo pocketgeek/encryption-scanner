@@ -13,9 +13,11 @@ const { DEFAULT_SERVICES } = require('./tls/starttls');
 const modules = require('./modules');
 const { detectIKE } = require('./ike/ike');
 const { pool, udpDetect, resolveExclusions } = require('./scanner');
-const { checkHTTP, PORT_SERVICE, SECOND_SERVICE } = require('./plaintext');
+const { checkHTTP, ASK_FIRST, PORT_SERVICE, SECOND_SERVICE, PORT_USE } = require('./plaintext');
 const { PROBES: PLAIN_PROBES } = require('./plainprobes');
 const { isRDP } = require('./rdp/rdp');
+const { holdBack } = require('./guard');
+const webchecks = require('./webchecks');
 
 // Curated well-known TCP ports (services worth knowing about on a typical network).
 const COMMON_TCP = '1,7,9,13,17,19,20-23,25,26,37,42,43,49,53,69,70,79-90,99,100,102,106,109-111,113,119,123,135,137-139,143,144,161,179,199,'
@@ -31,6 +33,8 @@ const COMMON_TCP = '1,7,9,13,17,19,20-23,25,26,37,42,43,49,53,69,70,79-90,99,100
   + '1514,4172,5480,5988,5989,7444,8006,8007,22443,'
   + '3493,3551,5006,5510,5700-5703,6281,6690,8081,9900,9901,16509,16514,' // NAS: Synology DSM, TrueNAS, Unraid
   + '322,1935,2020,7441,7447,8554,8899,10554,34567,' // IP cameras: RTSP and its alternates, RTMP, ONVIF, XMEye
+  + '2484,3200,3300,5065,6380,7002,8140,8172,8501,9094,9142,9401,9419,15671,44300,50001,' // corporate: Oracle, SAP, WebLogic, Puppet, Web Deploy, Consul, Kafka, Cassandra, Veeam, RabbitMQ
+  + '2007,2012-2014,3113,5620,5621,5630,5633,5634,5638,5650,6505,20010,25002,30010,50817,' // NICE Uptivity call recording
   + '25565,27015,27017,27018,28017,30000,32400,37777,44818,47808,49152-49157,50000,50070,51820,55443,60000,61616,62078';
 
 // UDP ports with a payload that makes the service answer.
@@ -49,8 +53,8 @@ const UDP_PAYLOADS = {
 };
 const UDP_NAMES = { 53: 'dns', 69: 'tftp', 88: 'kerberos', 123: 'ntp', 137: 'netbios-ns', 161: 'snmp', 389: 'cldap', 443: 'quic', 500: 'ike',
   520: 'rip', 623: 'ipmi', 1194: 'openvpn', 1900: 'ssdp', 3391: 'rdp-udp (dtls)', 3702: 'ws-discovery', 4433: 'dtls', 4500: 'ike-natt',
-  5353: 'mdns', 5683: 'coap', 5684: 'coap-dtls', 11211: 'memcached', 51820: 'wireguard' };
-const COMMON_UDP = [53, 69, 88, 123, 137, 161, 389, 443, 500, 520, 623, 1194, 1900, 3391, 3702, 4433, 4500, 5353, 5683, 5684, 11211, 51820];
+  5353: 'mdns', 5683: 'coap', 5684: 'coap-dtls', 11211: 'memcached', 51820: 'wireguard', 1434: 'sqlbrowser', 1701: 'l2tp', 5060: 'sip' };
+const COMMON_UDP = [53, 69, 88, 123, 137, 161, 389, 443, 500, 520, 623, 1194, 1434, 1701, 1900, 3391, 3702, 4433, 4500, 5060, 5353, 5683, 5684, 11211, 47808, 51820];
 
 // UDP sweeps larger than this count silent ports instead of listing each one.
 const LIST_SILENT_MAX = 1024;
@@ -221,7 +225,14 @@ class Probe extends EventEmitter {
           ciphers: [0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035, 0x000a],
           keyShares: [{ group: 29, key: crypto.randomBytes(32) }] };
         await pool(st.tcp.open.filter((e) => !e.service), 16, async (e) => {
+          const held = holdBack('tcp', e.port, null, this.cfg);
+          if (held) { e.detail = held; e.notProbed = true; this.update(); return; }
           const t = { host, ip, port: e.port, sni: net.isIP(host) ? null : host, connectTimeout: this.opts.timeoutMs * 2, readTimeout: 4000, connectRetries: 2 };
+          const first = PORT_SERVICE[e.port]; // protocols that are never TLS on their port: asked before a TLS hello is sent
+          if (ASK_FIRST.has(first) && !DEFAULT_SERVICES[e.port]) {
+            const answer = await PLAIN_PROBES[first]({ ...t, connectRetries: 1 }).catch(() => null);
+            if (answer) { e.service = first; e.detail = answer.banner; this.update(); return; }
+          }
           const r = await tlsProbe(t, hello, { stopAtServerHello: true }).catch(() => ({}));
           if (r.tls) {
             e.tls = true;
@@ -232,7 +243,7 @@ class Probe extends EventEmitter {
             // client-speaks-first protocols: ask each one
             const found = await this.identifySilent(t);
             if (found) Object.assign(e, found);
-            else { e.service = modules.TCP_PORTS[e.port] || DEFAULT_SERVICES[e.port] || null; e.guess = !!e.service; }
+            else { e.service = modules.TCP_PORTS[e.port] || DEFAULT_SERVICES[e.port] || null; e.guess = !!e.service; if (!e.service && PORT_USE[e.port]) e.detail = `by its number, possibly ${PORT_USE[e.port]}`; }
           }
           this.update();
         }, this.signal);
@@ -248,7 +259,7 @@ class Probe extends EventEmitter {
           st.udp.done++;
           if (r.state === 'open') st.udp.open.push({ port, transport: 'udp', service: r.service, detail: r.detail || '' });
           else if (r.state === 'closed') st.udp.closed++;
-          else if (big && !r.service && !UDP_NAMES[port]) { st.udp.silent++; silentPorts.push(port); } // big sweeps: count, don't list
+          else if (big && !r.service && !r.held && !UDP_NAMES[port]) { st.udp.silent++; silentPorts.push(port); } // big sweeps: count, don't list
           else st.udp.openFiltered.push({ port, transport: 'udp', service: r.service || UDP_NAMES[port] || null, detail: r.detail || '' });
           this.update();
         }, this.signal);
@@ -280,12 +291,16 @@ class Probe extends EventEmitter {
   /** Silent TCP port that isn't TLS: HTTP, SMB, SQL Server, RDP, PPTP, Kerberos, OpenVPN? */
   async identifySilent(t) {
     const tryHTTP = async () => {
+      const api = this.cfg.checkAdminAPIs !== false && webchecks.apiFor(t.port, null);
+      const admin = api && await webchecks.checkAPI(api, { ...t, connectRetries: 1 }, false);
+      if (admin) return { service: api, detail: admin.banner };
       const h = await checkHTTP({ ...t, connectRetries: 1 }).catch(() => ({}));
       const login = h.auth ? ` · asks for ${h.auth.schemes.join('/')} login` : h.login?.kind === 'form' ? ' · login form over HTTP' : h.login ? ' · login page (likely)' : '';
       return h.status != null ? { service: 'http', detail: `HTTP ${h.status}${h.server ? ` · ${h.server}` : ''}${h.location ? ` → ${h.location}` : ''}${login}` } : null;
     };
     // The port's well-known protocol first (fewest odd packets to the server), then HTTP, then the rest
     const order = ['smb', 'mssql', 'pptp', 'kerberos', 'openvpn'];
+    if (modules.TCP_PORTS[t.port] && !order.includes(modules.TCP_PORTS[t.port]) && modules.isEnabled(modules.TCP_PORTS[t.port], this.cfg)) order.unshift(modules.TCP_PORTS[t.port]); // SIP, and the industrial protocols while they are on
     // A storage, management or camera protocol on its own port (NFS, iSCSI, AFP, RTSP ...): ask it first
     const ask = async (service) => {
       if (!PLAIN_PROBES[service]) return null;
@@ -294,6 +309,7 @@ class Probe extends EventEmitter {
     };
     const own = await ask(PORT_SERVICE[t.port]); if (own) return own;
     const known = modules.TCP_PORTS[t.port];
+    if (modules.REGISTRY[known]?.industrial) order.length = 1; // nothing but its own protocol
     if (known) order.sort((a, b) => (b === known) - (a === known));
     if (!known) { const r = await tryHTTP() || await ask(SECOND_SERVICE[t.port]); if (r) return r; }
     for (const name of order) {
@@ -302,18 +318,21 @@ class Probe extends EventEmitter {
       if (!mod || typeof mod.detect !== 'function') continue;
       if (await mod.detect({ ...t, transport: 'tcp' }).catch(() => false)) return { service: name, detail: `${modules.labelOf(name)} responded` };
     }
+    if (modules.REGISTRY[known]?.industrial) return null;
     if (await isRDP(t).catch(() => false)) return { service: 'rdp', detail: 'RDP (X.224) responded' };
     return known ? tryHTTP() : null;
   }
 
   /** UDP port: protocol-aware payload when we know one, else an empty datagram. */
   async udpPort(host, ip, port) {
+    const held = holdBack('udp', port, null, this.cfg);
+    if (held) return { state: 'open|filtered', service: null, detail: held, held: true };
     const timeout = udpTimeout(this.opts.timeoutMs);
     const t = { host, ip, port, transport: 'udp', connectTimeout: timeout, readTimeout: timeout, sni: net.isIP(host) ? null : host };
     const name = modules.UDP_PORTS[port];
     if (name === 'ike') {
       if (await detectIKE(t, { timeout }).catch(() => false)) return { state: 'open', service: 'ike', detail: 'IKE responded' };
-    } else if (name && name !== 'wireguard') {
+    } else if (name && name !== 'wireguard' && modules.isEnabled(name, this.cfg)) {
       const mod = modules.load(name);
       if (mod && typeof mod.detect === 'function' && await mod.detect(t, modules.moduleOpts(this.cfg)).catch(() => false)) {
         return { state: 'open', service: name, detail: `${modules.labelOf(name)} responded` };

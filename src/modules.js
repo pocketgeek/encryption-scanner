@@ -21,6 +21,14 @@ const REGISTRY = {
   dtls:      { path: './dtls/dtls', label: 'DTLS', udp: [3391, 4433, 5684] },
   quic:      { path: './quic/quic', label: 'QUIC', udp: [443] },
   wireguard: { path: './wireguard/wireguard', label: 'WireGuard', udp: [51820] },
+  sqlbrowser: { path: './mssql/browser', label: 'SQL Server Browser', udp: [1434] },
+  sip:       { path: './sip/sip', label: 'SIP', tcp: [5060], udp: [5060] },
+  l2tp:      { path: './l2tp/l2tp', label: 'L2TP', udp: [1701] },
+  // Industrial and building control: only with the option checkIndustrial, which is off by default (see guard.js)
+  modbus:    { path: './industrial/modbus', label: 'Modbus', tcp: [502], industrial: true },
+  s7:        { path: './industrial/s7', label: 'Siemens S7', tcp: [102], industrial: true },
+  opcua:     { path: './industrial/opcua', label: 'OPC UA', tcp: [4840], industrial: true },
+  bacnet:    { path: './industrial/bacnet', label: 'BACnet', udp: [47808], industrial: true },
 };
 
 const TCP_PORTS = {}; const UDP_PORTS = {};
@@ -42,9 +50,12 @@ function load(name) {
   return mod;
 }
 
+/** Is this module switched on? Industrial ones share one option, which must be set; the others are on unless switched off. */
+const isEnabled = (name, cfg = {}) => (REGISTRY[name]?.industrial ? cfg.checkIndustrial === true : cfg.modules?.[name] !== false);
+
 /** Which module (if any) handles this endpoint: explicit hint first, then well-known port. */
 function moduleFor(transport, port, hint, cfg = {}) {
-  const enabled = (n) => n && REGISTRY[n] && cfg.modules?.[n] !== false;
+  const enabled = (n) => n && REGISTRY[n] && isEnabled(n, cfg);
   if (hint && REGISTRY[hint]) return enabled(hint) ? hint : null;
   if (hint) return null; // some other explicit service (https, smtp ...)
   const n = transport === 'udp' ? UDP_PORTS[port] : TCP_PORTS[port];
@@ -67,4 +78,4 @@ function moduleOpts(cfg, ctx = {}) {
 
 const labelOf = (name) => REGISTRY[name]?.label || (name === 'ike' ? 'IKE' : name);
 
-module.exports = { REGISTRY, TCP_PORTS, UDP_PORTS, load, moduleFor, moduleOpts, labelOf };
+module.exports = { REGISTRY, TCP_PORTS, UDP_PORTS, load, isEnabled, moduleFor, moduleOpts, labelOf };

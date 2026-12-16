@@ -36,6 +36,9 @@ textarea { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; f
 .tabs button { background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 10px 14px; color: var(--ink-2); }
 .tabs button.active { color: var(--ink); border-bottom-color: var(--accent); }
 .viewing { margin-left: auto; font-size: 12px; }
+.notice { display: flex; align-items: flex-start; gap: 16px; margin: 16px 20px 0; padding: 12px 16px; background: var(--surface); border: 1px solid var(--accent); border-radius: 8px; line-height: 1.5; }
+.notice > div:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 700px) { .notice { flex-direction: column; } }
 main { padding: 20px; }
 .tab { display: none; }
 .tab.active { display: block; }

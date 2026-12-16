@@ -60,7 +60,7 @@ function startScan(trigger = 'manual') {
   const id = new Date().toISOString().replace(/[:.]/g, '-') + '-' + crypto.randomBytes(2).toString('hex');
   const scan = new Scan(id, JSON.parse(JSON.stringify(config)));
   // Previous completed scan of the same targets, for change detection
-  const tk = `${config.targets}|${config.ports}|${config.udpPorts}`;
+  const tk = store.targetsKey(config);
   const prevMeta = store.listScans().find((s) => s.status === 'completed' && s.targetsKey === tk);
   if (prevMeta) scan.previous = store.loadScan(prevMeta.id);
   scan.state.trigger = trigger;
@@ -139,11 +139,16 @@ const server = http.createServer(async (req, res) => {
       const f = path.join(PUBLIC, STATIC[p]);
       return send(res, 200, fs.readFileSync(f), MIME[path.extname(f)]);
     }
-    if (p === '/api/config' && req.method === 'GET') return send(res, 200, { config, defaults: store.DEFAULT_CONFIG });
+    if (p === '/api/config' && req.method === 'GET') return send(res, 200, { config, defaults: store.DEFAULT_CONFIG, portsAdded: store.portsAdded() });
     if (p === '/api/config' && req.method === 'PUT') {
       config = store.saveConfig(await readBody(req));
       lastScheduled = Date.now();
       return send(res, 200, { config, ...validateConfig(config) });
+    }
+    // The notice about default ports that an update added to the saved configuration: dismiss it, or undo the change
+    if (p === '/api/config/ports-added' && req.method === 'POST') {
+      config = store.settlePortsAdded(config, (await readBody(req)).undo === true);
+      return send(res, 200, { config });
     }
     if (p === '/api/scan/start' && req.method === 'POST') {
       const s = startScan('manual');

@@ -36,6 +36,11 @@
   <span id="viewing" class="muted viewing"></span>
 </nav>
 
+<div id="portsAdded" class="notice" role="status" hidden>
+  <div id="portsAddedText"></div>
+  <div class="actions"><button type="button" id="portsAddedKeep" class="primary">OK, keep them</button><button type="button" id="portsAddedUndo">Undo</button></div>
+</div>
+
 <main>
   <!-- RESULTS -->
   <section id="tab-results" class="tab active">
@@ -102,7 +107,7 @@
       <label class="customTcp" hidden>Custom TCP ports <input name="tcpCustom" type="text" placeholder="22,80-90,443,8000-9000"></label>
       <label>UDP ports
         <select name="udpPreset">
-          <option value="common">Common services (~20, protocol-aware)</option>
+          <option value="common">Common services (~25, protocol-aware)</option>
           <option value="all">All 65535 (slow; see the estimate)</option>
           <option value="custom">Custom…</option>
           <option value="none">None</option>
@@ -138,10 +143,15 @@
           <textarea name="targets" rows="10" spellcheck="false"></textarea></label>
         <label>Exclude <span class="hint">same syntax, hosts never touched, however a scan reaches them: an excluded address is skipped even when a target name resolves to it, and an excluded name also excludes the addresses it resolves to. Ports are ignored here: the whole host is excluded.</span>
           <textarea name="exclude" rows="3" spellcheck="false"></textarea></label>
-        <label>Default TCP ports <span class="hint">used for targets without their own <code>:ports</code>; comma list, ranges (1-1024), service hints (2525/smtp, 8445/smb, 14330/mssql, 5999/vnc, 8555/rtsp). STARTTLS: smtp, imap, pop3, ftp, ldap, xmpp, nntp, sieve, postgres, mysql, rdp. SSH, VNC and telnet are also recognised by their banner.</span>
+        <label>Default TCP ports <span class="hint">used for targets without their own <code>:ports</code>; comma list, ranges (1-1024), service hints (2525/smtp, 8445/smb, 14330/mssql, 5999/vnc, 8555/rtsp, 19092/kafka, 12375/docker). STARTTLS: smtp, imap, pop3, ftp, ldap, xmpp, nntp, sieve, postgres, mysql, rdp. SSH, VNC and telnet are also recognised by their banner. Nothing is ever sent to the raw printing ports 9100-9107 without a hint, as printers print it.</span>
           <textarea name="ports" rows="3" spellcheck="false"></textarea></label>
-        <label>Default UDP ports <span class="hint">service hint picks the protocol: ike, ipmi, snmp, quic, dtls, openvpn (write <code>1194/udp/openvpn</code>), wireguard, kerberos. A UDP port is only reported when the protocol answers. In targets use e.g. <code>host:443,161/udp,500/udp/ike</code>.</span>
+        <label>Default UDP ports <span class="hint">service hint picks the protocol: ike, ipmi, snmp, quic, dtls, openvpn (write <code>1194/udp/openvpn</code>), wireguard, kerberos, sqlbrowser, sip, l2tp. A UDP port is only reported when the protocol answers. In targets use e.g. <code>host:443,161/udp,500/udp/ike</code>.</span>
           <textarea name="udpPorts" rows="2" spellcheck="false"></textarea></label>
+        <div class="formactions">
+          <button type="button" id="btnDefaultPorts" title="Replaces both port lists with the defaults of this version. All other settings stay as they are.">Reset to default ports</button>
+          <span id="portsMsg" class="muted"></span>
+        </div>
+        <p class="hint">When an update brings new default ports, they are added to these lists by themselves, and a notice names them. Ports you removed stay out.</p>
         <label>Extra trusted CAs <span class="hint">PEM certificates of private/internal CAs; chains ending there count as trusted</span>
           <textarea name="extraCAs" rows="3" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea></label>
         <label>Default SNI for IP targets <span class="hint">optional; hostnames always send their own name</span>
@@ -166,7 +176,9 @@
           <label class="inline"><input type="checkbox" name="checkSSH"> Analyse SSH servers (algorithms, host keys, Terrapin)</label>
           <label class="inline"><input type="checkbox" name="checkRDP"> Analyse RDP (legacy RC4 security, NLA, encryption level) — also finds RDP on non-standard ports</label>
           <label class="inline"><input type="checkbox" name="checkIKE"> Analyse IPsec IKE over UDP (IKEv1/IKEv2 proposals, DH groups, Aggressive Mode)</label>
-          <label class="inline"><input type="checkbox" name="checkPlaintext"> Flag services with no encryption (telnet, r-services, FTP/mail/LDAP/DB without STARTTLS, rsync/NFS/iSCSI/AFP, camera streams and ONVIF)</label>
+          <label class="inline"><input type="checkbox" name="checkPlaintext"> Flag services with no encryption (telnet, r-services, FTP/mail/LDAP/DB without STARTTLS, rsync/NFS/iSCSI/AFP, camera streams and ONVIF, message brokers, Redis, Oracle, SAP, Db2, WinRM, Cisco Smart Install)</label>
+          <label class="inline"><input type="checkbox" name="checkAdminAPIs"> Admin APIs open without a login (Docker, kubelet, etcd, Elasticsearch, Consul), WinRM logins, AD certificate web enrolment</label>
+          <label class="inline" title="A domain controller checks the channel binding before the password, so a login that is bound to fail shows the policy. The user does not exist, so no account can be locked out."><input type="checkbox" name="checkLDAPBinding"> LDAPS channel binding of domain controllers — leaves up to two failed logins of “encryption-scanner-check” in their security log</label>
           <label class="inline"><input type="checkbox" name="checkHTTP"> HTTP → HTTPS redirect and HSTS</label>
           <label class="inline"><input type="checkbox" name="checkTrust"> Validate certificate chains against trusted CAs</label>
           <label class="inline"><input type="checkbox" name="tlsThroughWrappers"> Full TLS analysis inside SQL Server, VNC and OpenVPN</label>
@@ -186,7 +198,12 @@
             <label class="inline"><input type="checkbox" name="m:dtls"> DTLS (udp)</label>
             <label class="inline"><input type="checkbox" name="m:quic"> QUIC / HTTP3 (443/udp)</label>
             <label class="inline"><input type="checkbox" name="m:wireguard"> WireGuard (udp)</label>
+            <label class="inline"><input type="checkbox" name="m:sqlbrowser"> SQL Server Browser (1434/udp)</label>
+            <label class="inline"><input type="checkbox" name="m:sip"> SIP (5060, TCP and UDP)</label>
+            <label class="inline"><input type="checkbox" name="m:l2tp"> L2TP without IPsec (1701/udp)</label>
           </div>
+          <label class="inline"><input type="checkbox" name="checkIndustrial"> Industrial and building control: Modbus (502), Siemens S7 (102), OPC UA (4840), BACnet (47808/udp)</label>
+          <p class="hint">Off by default: old controllers can fault on any scan, so ask whoever runs them first. While this is on, these ports are scanned on every target without a port list of its own, and each gets only its own protocol's read-only requests. While it is off, nothing is sent to them, even if they are listed.</p>
           <label>Kerberos realm <span class="hint">blank = derived from the host name</span><input name="kerberosRealm" type="text" placeholder="CORP.EXAMPLE.COM"></label>
           <label>SNMP communities to test <span class="hint">comma-separated, e.g. public, private, mycommunity. Each is tried with SNMPv1 and v2c, which send it unencrypted; one that works is reported as cleartext SNMP. A random community is always tried too. Blank = only that</span><input name="snmpCommunities" type="text" placeholder="public, private"></label>
           <label>WireGuard server public key <span class="hint">optional (base64). WireGuard ignores anyone without valid keys, so it can never be confirmed or rated from outside</span><input name="wireguardPublicKey" type="text"></label>

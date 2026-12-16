@@ -44,7 +44,7 @@ function byHost(results) {
     || a.port - b.port || (a.transport === 'udp' ? 1 : 0) - (b.transport === 'udp' ? 1 : 0));
 }
 /** How the scanner came to an endpoint that was not itself a target. */
-const FOUND = { name: 'found by server name', address: 'by address, no server name' };
+const FOUND = { name: 'found by server name', address: 'by address, no server name', sqlbrowser: 'port given by SQL Server Browser' };
 
 /** A change's endpoint: the hostname (from the results when the scan was by IP) over the address. */
 function changeEndpointCell(c, results) {
@@ -81,10 +81,10 @@ function applyFilters(results, f = {}) {
   return results.filter((r) => {
     if (!isEnc(r) && !r.error && f.nontls === '0') return false; // unencrypted ports are included unless nontls=0
     if (f.grade && (f.grade === '__none' ? GRADE_ORDER.includes(r.grade) : r.grade !== f.grade)) return false; // __none: not graded
-    if (f.proto === '__none' ? isEnc(r) || r.error : f.proto && !(r.protocolList || []).includes(f.proto)) return false;
+    if (f.proto === '__none' ? isEnc(r) || r.error || r.notProbed : f.proto && !(r.protocolList || []).includes(f.proto)) return false;
     if (f.service && (r.service || 'unknown') !== f.service) return false; // rows saved without a service count as unknown
     if (f.issues === '1' && worstSev(r) < 3) return false;
-    if (f.nopq === '1' && !(pqOf(r) === false || (!isEnc(r) && !r.error))) return false;
+    if (f.nopq === '1' && !(pqOf(r) === false || (!isEnc(r) && !r.error && !r.notProbed))) return false;
     if (q) {
       const hay = [r.host, r.ip, ...(r.ptr || []), r.port, r.service, r.grade, r.error, r.banner, r.cert?.chain?.[0]?.subject?.text, r.transport,
         ...(r.findings || []).map((x) => x.title), ...Object.values(r.protocols || {}).flatMap((p) => (p.ciphers || []).map((c) => c.name)),
@@ -127,7 +127,7 @@ function reportPDF(scan, opts = {}) {
 
   // ---- tiles ----
   const enc = rs.filter(isEnc);
-  const plain = rs.filter((r) => !isEnc(r) && !r.error);
+  const plain = rs.filter((r) => !isEnc(r) && !r.error && !r.notProbed); // notProbed: nothing was sent (printers, industrial)
   const crit = rs.filter((r) => worstSev(r) === 4).length; const high = rs.filter((r) => worstSev(r) === 3).length;
   const certIssues = rs.filter((r) => r.certStatus === 'bad' || r.certStatus === 'warn').length;
   const pq = rs.map(pqOf).filter((v) => v !== null);
@@ -185,9 +185,9 @@ function reportPDF(scan, opts = {}) {
       { lines: [{ text: displayName(r) }, ...[...altNames(r), ...(FOUND[r.found] ? [FOUND[r.found]] : [])].map((n) => ({ text: n, color: '#666666', size: 7 }))] },
       portLabel(r), r.service || '',
       isEnc(r) || r.grade ? gradeCell(r.grade) : r.error ? { text: 'error', color: SEV_COLOR.critical } : '-',
-      { lines: [...((r.protocolList || []).length ? [{ text: r.protocolList.join(', ') }] : []), ...(!isEnc(r) && r.plaintext ? [r.http?.redirectsToHttps ? { text: 'redirects to HTTPS', color: '#555555' } : { text: 'no encryption', color: SEV_COLOR.critical, font: 'F2' }] : [])] },
+      { lines: [...((r.protocolList || []).length ? [{ text: r.protocolList.join(', ') }] : []), ...(!isEnc(r) && r.plaintext ? [r.http?.redirectsToHttps ? { text: 'redirects to HTTPS', color: '#555555' } : { text: 'no encryption', color: SEV_COLOR.critical, font: 'F2' }] : []), ...(r.notProbed ? [{ text: 'not probed', color: '#555555' }] : [])] },
       leaf ? { lines: [{ text: leaf.subject?.CN || leaf.subject?.text || '' }, { text: `${String(leaf.notAfter || '').slice(0, 10)} · ${r.cert.trust?.status || ''}`, color: '#666666', size: 7 }] } : '',
-      found.length ? { lines: found } : r.error ? { text: r.error, color: '#666666', size: 7 } : '-',
+      found.length ? { lines: found } : r.error ? { text: r.error, color: '#666666', size: 7 } : r.notProbed ? { text: r.note, color: '#666666', size: 7 } : '-',
     ] };
   }), { zebra: true, heading: 'Endpoints' });
 

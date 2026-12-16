@@ -41,6 +41,19 @@ const PLAINTEXT = {
   dahua: ['high', 'Dahua private protocol without encryption', 'The port the vendor\'s apps and recorders use (Dahua, Amcrest and other rebrands): video is unencrypted, the login is protected only by a weak hash, and the port has a long history of authentication-bypass flaws. Keep it off untrusted networks and the firmware current.'],
   dhip: ['high', 'Dahua DHIP without encryption', 'Device management of Dahua and Amcrest cameras in plain JSON: settings and commands are readable on the network, and the login is protected only by an MD5 challenge that can be cracked offline. Keep it off untrusted networks.'],
   reolink: ['medium', 'Reolink private protocol without TLS', 'The port the Reolink app and recorders use has an encryption of its own instead of TLS: the camera does not prove its identity, and the key comes from the password and a nonce that is sent readable, so a captured login can be cracked offline. Keep it off untrusted networks and use a long password.'],
+  // Corporate networks: brokers, caches, databases, SAP, Windows management and network gear, named only when a probe confirms them (corpprobes.js)
+  amqp: ['high', 'AMQP broker without TLS', 'Messages are sent in plaintext, and so are the passwords of PLAIN and AMQPLAIN logins. Use AMQPS (5671).'],
+  kafka: ['high', 'Kafka without TLS', 'Messages are sent in plaintext. Use an SSL or SASL_SSL listener.'],
+  mqtt: ['high', 'MQTT without TLS', 'Messages, and the username and password of every client, are sent in plaintext. Use MQTT over TLS (8883).'],
+  memcached: ['high', 'Memcached without TLS', 'Cached data, often sessions and query results, is sent in plaintext.'],
+  zookeeper: ['high', 'ZooKeeper without TLS', 'Configuration data and digest logins are sent in plaintext, and by default clients need no login. Use the secure client port, and limit this one to the cluster.'],
+  cassandra: ['high', 'Cassandra without TLS', 'Queries, data and passwords are sent in plaintext. Enable client_encryption_options.'],
+  oracle: ['medium', 'Oracle listener without TLS', 'Queries and data are readable on the network unless the server requires Oracle\'s native network encryption (SQLNET.ENCRYPTION_SERVER=REQUIRED), which cannot be seen from outside. Require it, or use TCPS.'],
+  sap: ['medium', 'SAP protocol without TLS', 'SAP GUI (DIAG) and RFC only compress their traffic, passwords included, unless Secure Network Communications (SNC) is in use, which cannot be seen from outside. Require SNC.'],
+  db2: ['medium', 'Db2 without TLS', 'Queries and data, and with the default SERVER authentication also passwords, are readable on the network, unless the server encrypts them itself, which cannot be seen from outside. Use the TLS port.'],
+  winrm: ['low', 'WinRM over HTTP', 'Messages are encrypted with the Kerberos or NTLM session key, but the server does not prove its identity with a certificate, and NTLM logins can be captured or relayed. Use HTTPS (5986), or allow Kerberos only.'],
+  smartinstall: ['critical', 'Cisco Smart Install client reachable', 'The protocol has no login: anyone who can reach the port can read and replace the switch\'s configuration, replace its software, and on unpatched versions run code (CVE-2018-0171). It is widely attacked. Switch it off with "no vstack".'],
+  tacacs: ['medium', 'TACACS+ without TLS', 'Administrators\' logins are only obfuscated with MD5 and a shared secret, which can be cracked offline from captured traffic. Keep it on a management network, and use a long random secret.'],
   http: null, // handled by checkHTTP
 };
 
@@ -52,7 +65,19 @@ const PORT_SERVICE = { 23: 'telnet', 513: 'rlogin', 514: 'rsh', 512: 'rexec', 63
   873: 'rsync', 2049: 'nfs', 111: 'rpcbind', 3260: 'iscsi', 548: 'afp', 3493: 'nut', 3551: 'apcupsd', 16509: 'libvirt',
   // IP cameras: RTSP (554, alternates 8554 and 10554, UniFi Protect 7447), RTMP, the Dahua private protocol,
   // and ONVIF over HTTP where it is not on 80 or 8000 (TP-Link Tapo 2020, generic firmware 8899)
-  554: 'rtsp', 8554: 'rtsp', 10554: 'rtsp', 7447: 'rtsp', 1935: 'rtmp', 37777: 'dahua', 2020: 'http', 8899: 'http' };
+  554: 'rtsp', 8554: 'rtsp', 10554: 'rtsp', 7447: 'rtsp', 1935: 'rtmp', 37777: 'dahua', 2020: 'http', 8899: 'http',
+  // Corporate networks. The TLS ports of these protocols are listed too: without TLS there, the plain protocol is asked for
+  6380: 'redis', 5672: 'amqp', 5671: 'amqp', 9092: 'kafka', 9093: 'kafka', 9094: 'kafka', 1883: 'mqtt', 8883: 'mqtt', 11211: 'memcached', 2181: 'zookeeper',
+  9042: 'cassandra', 9142: 'cassandra', 1521: 'oracle', 2484: 'oracle', 3200: 'sap', 3299: 'sap', 3300: 'sap', 50000: 'db2', 5985: 'winrm', 4786: 'smartinstall', 49: 'tacacs' };
+
+// Protocols that never share a port with their TLS form: asked for before a TLS hello is sent, and nothing else is sent when they answer
+const ASK_FIRST = new Set(['sap', 'smartinstall', 'tacacs', 'oracle', 'db2', 'amqp', 'kafka', 'mqtt', 'memcached']);
+
+// What private protocols that cannot be confirmed usually have on a port: said in the note of an
+// unrecognised port, never used as its name. NICE Uptivity (call recording), by its port tables.
+const PORT_USE = { 2007: 'NICE Uptivity On-Demand', 2013: 'NICE Uptivity CTI Core', 5620: 'the NICE Uptivity API server', 5621: 'the NICE Uptivity API server (events)',
+  5630: 'NICE Uptivity live monitoring', 5633: 'NICE Uptivity screen recording', 5634: 'the NICE Uptivity desktop analytics script server', 5638: 'the NICE Uptivity logger service',
+  5650: 'the NICE Uptivity web socket server (playback)', 6505: 'the NICE Uptivity service manager', 25002: 'NICE Uptivity speech analytics', 50817: 'the NICE Uptivity info broker' };
 
 // Ports that cameras share with web servers: asked for this protocol when no HTTP answers
 const SECOND_SERVICE = { 5000: 'dhip', 9000: 'reolink' };
@@ -80,13 +105,13 @@ function plaintextFindings(service) {
 
 const MAX_BODY = 256 * 1024;
 
-/** One plain-HTTP GET (or POST of `post`: { type, body }) on a new connection: { status, headers: {name: [values]}, body } or { error }. */
-async function httpGet(target, path, post) {
+/** One plain-HTTP GET (or POST of `post`: { type, body, headers }) on a new connection: { status, headers: {name: [values]}, body } or { error }. */
+async function httpRequest(target, path, post) {
   let io;
   try {
     const sock = await connect(target.ip || target.host, target.port, target.connectTimeout || 5000, target.connectRetries ?? 0, target.stats);
     io = new IO(sock, target.readTimeout || 6000);
-    const entity = post ? `Content-Type: ${post.type}\r\nContent-Length: ${Buffer.byteLength(post.body)}\r\n` : '';
+    const entity = post ? `Content-Type: ${post.type}\r\nContent-Length: ${Buffer.byteLength(post.body)}\r\n${Object.entries(post.headers || {}).map(([k, v]) => `${k}: ${v}\r\n`).join('')}` : '';
     io.write(Buffer.from(`${post ? 'POST' : 'GET'} ${path} HTTP/1.1\r\nHost: ${hostHeader(target)}\r\nUser-Agent: encryption-scanner\r\nAccept: ${post ? '*/*' : 'text/html,*/*'}\r\n${entity}Connection: close\r\n\r\n${post ? post.body : ''}`));
     // Stop at the end of the body when its length is known, instead of waiting for the close
     const complete = (d) => {
@@ -109,9 +134,22 @@ async function httpGet(target, path, post) {
       const k = line.indexOf(':'); if (k < 1) continue;
       const name = line.slice(0, k).trim().toLowerCase(); (headers[name] = headers[name] || []).push(line.slice(k + 1).trim());
     }
-    const body = i < 0 ? '' : r.data.subarray(i + 4, i + 4 + MAX_BODY).toString('utf8');
+    const raw = i < 0 ? Buffer.alloc(0) : r.data.subarray(i + 4, i + 4 + MAX_BODY);
+    const body = (/chunked/i.test((headers['transfer-encoding'] || []).join()) ? dechunk(raw) : raw).toString('utf8');
     return { status: Number(m[1]), headers, body };
   } catch (e) { return { error: e.message }; } finally { if (io) io.close(); }
+}
+
+/** The content of a body sent with "Transfer-Encoding: chunked", as far as it was received. */
+function dechunk(b) {
+  const out = [];
+  for (let o = 0; o < b.length;) {
+    const eol = b.indexOf('\r\n', o); if (eol < 0) break;
+    const size = parseInt(b.toString('latin1', o, eol), 16);
+    if (!(size > 0)) break;
+    out.push(b.subarray(eol + 2, eol + 2 + size)); o = eol + 2 + size + 2;
+  }
+  return Buffer.concat(out);
 }
 
 function hostHeader(target) {
@@ -177,7 +215,7 @@ async function checkHTTP(target) {
   const base = `http://${hostHeader(target)}`;
   let path = '/';
   for (let hop = 0; hop < 6; hop++) {
-    const r = await httpGet(target, path);
+    const r = await httpRequest(target, path);
     if (r.error) return hop === 0 ? { ...out, error: r.error } : out;
     if (hop === 0) {
       out.status = r.status; out.location = (r.headers.location || [])[0] || null; out.server = (r.headers.server || [])[0] || null;
@@ -242,7 +280,7 @@ function httpFindings(h) {
  * { open, manufacturer, model, firmware }: `open` when the second request was answered too.
  */
 async function checkONVIF(target) {
-  const call = (name) => httpGet(target, '/onvif/device_service', { type: 'application/soap+xml; charset=utf-8',
+  const call = (name) => httpRequest(target, '/onvif/device_service', { type: 'application/soap+xml; charset=utf-8',
     body: `<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><${name} xmlns="http://www.onvif.org/ver10/device/wsdl"/></s:Body></s:Envelope>` });
   const clock = await call('GetSystemDateAndTime');
   if (clock.error || !/GetSystemDateAndTimeResponse/.test(clock.body)) return null;
@@ -279,7 +317,7 @@ function checkHSTS(target) {
     }, (res) => {
       const hsts = res.headers['strict-transport-security'] || null;
       const maxAge = hsts ? Number((hsts.match(/max-age\s*=\s*"?(\d+)/i) || [])[1] ?? NaN) : null;
-      resolve({ status: res.statusCode, hsts, maxAge, includeSubDomains: !!hsts && /includesubdomains/i.test(hsts), preload: !!hsts && /preload/i.test(hsts) });
+      resolve({ status: res.statusCode, server: res.headers['server'] || null, hsts, maxAge, includeSubDomains: !!hsts && /includesubdomains/i.test(hsts), preload: !!hsts && /preload/i.test(hsts) });
       res.destroy();
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
@@ -295,4 +333,4 @@ function hstsFindings(h) {
   return [];
 }
 
-module.exports = { identify, plaintextFindings, checkHTTP, httpFindings, checkONVIF, onvifBanner, onvifFindings, authChallenge, loginForm, clientRedirect, checkHSTS, hstsFindings, PORT_SERVICE, SECOND_SERVICE, PLAINTEXT };
+module.exports = { ASK_FIRST, PORT_USE, httpRequest, hostHeader, identify, plaintextFindings, checkHTTP, httpFindings, checkONVIF, onvifBanner, onvifFindings, authChallenge, loginForm, clientRedirect, checkHSTS, hstsFindings, PORT_SERVICE, SECOND_SERVICE, PLAINTEXT };

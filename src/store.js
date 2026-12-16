@@ -2,6 +2,7 @@
 // JSON-file persistence for config and scan history.
 const fs = require('fs');
 const path = require('path');
+const { parsePorts, formatPorts, portKey } = require('./targets');
 
 const DATA = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 const SCANS = path.join(DATA, 'scans');
@@ -22,12 +23,23 @@ const DEFAULT_CONFIG = {
     // IP cameras and recorders: RTSP (and its alternates, RTSP over TLS, UniFi Protect), RTMP, web and ONVIF ports
     // beyond 80/443/8080 (81, 8000, 8899, 2020), and the private ports of Dahua (37777; also 5000)
     // and XMEye/Sofia firmware (34567). Reolink's is 9000, listed above.
-    + '554, 8554, 10554, 322, 7441, 7447, 1935, 81, 8000, 8899, 2020, 37777, 34567',
+    + '554, 8554, 10554, 322, 7441, 7447, 1935, 81, 8000, 8899, 2020, 37777, 34567, '
+    // Corporate networks. Directory: global catalog. Databases and caches: Redis, Oracle, Db2, Cassandra, CouchDB, Memcached. Brokers:
+    // AMQP (RabbitMQ and its console), Kafka, MQTT, ZooKeeper. Containers: Docker, etcd peers, Kubernetes API, kubelet read-only.
+    // Management: WinRM, IIS Web Deploy, WSUS, Puppet, Vault, Consul, Splunk, Kibana, Veeam, GlassFish, WebLogic. SAP: dispatcher,
+    // gateway, router, web. Network: SIP, Cisco Smart Install, TACACS+.
+    + '3268, 3269, 6379, 6380, 1521, 2484, 50000, 9042, 9142, 5984, 11211, 5671, 5672, 15671, 15672, 9092, 9094, 1883, 2181, 2375, 2376, 2380, 6443, 10255, '
+    + '5985, 8172, 8530, 8531, 8140, 8200, 8500, 8501, 8089, 5601, 9401, 9419, 4848, 7001, 7002, 3200, 3299, 3300, 44300, 50001, 5060, 4786, 49, '
+    // NICE contact centre: the Uptivity recording servers (by NICE's port tables), SIP with mutual TLS (CXone)
+    + '2007, 2012-2014, 3113, 5620, 5621, 5630, 5633, 5634, 5638, 5650, 6505, 20010, 25002, 30010, 50817, 5065',
   // UDP endpoints: a port counts as open only when the protocol answers
-  udpPorts: '500/ike, 4500/ike, 623/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls',
-  modules: { smb: true, mssql: true, kerberos: true, vnc: true, pptp: true, openvpn: true, ipmi: true, snmp: true, dtls: true, quic: true, wireguard: true },
+  udpPorts: '500/ike, 4500/ike, 623/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls, 1434/sqlbrowser, 5060/sip, 1701/l2tp',
+  modules: { smb: true, mssql: true, kerberos: true, vnc: true, pptp: true, openvpn: true, ipmi: true, snmp: true, dtls: true, quic: true, wireguard: true, sqlbrowser: true, sip: true, l2tp: true },
+  checkIndustrial: false,       // Modbus, Siemens S7, OPC UA and BACnet, and their ports: off, as old controllers can fault on any scan
   checkPlaintext: true,         // flag services reachable without encryption (telnet, FTP/IMAP/... without STARTTLS)
   checkHTTP: true,              // HTTP->HTTPS redirect, HSTS
+  checkAdminAPIs: true,         // admin APIs that answer without a login (Docker, kubelet, etcd, Elasticsearch, Consul), WinRM logins, AD CS web enrolment
+  checkLDAPBinding: true,       // LDAPS channel binding of domain controllers; leaves up to two failed logins of a made-up user in their log
   checkTrust: true,             // validate certificate chains against the system CA store
   tlsThroughWrappers: true,     // full TLS analysis inside SQL Server / VNC / OpenVPN
   extraCAs: '',                 // PEM certificates of private CAs to trust
@@ -78,7 +90,7 @@ function sanitize(input) {
     c[k] = Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : DEFAULT_CONFIG[k];
   }
   for (const k of ['enumerateCiphers', 'serverPreference', 'enumerateGroups', 'checkCompression', 'checkFallback', 'checkSSH', 'checkRDP', 'checkIKE', 'scanAllAddresses', 'reverseDns', 'dnsQueryAll', 'ipv6',
-    'checkPlaintext', 'checkHTTP', 'checkTrust', 'tlsThroughWrappers']) c[k] = !!c[k];
+    'checkPlaintext', 'checkHTTP', 'checkAdminAPIs', 'checkLDAPBinding', 'checkIndustrial', 'checkTrust', 'tlsThroughWrappers']) c[k] = !!c[k];
   c.modules = Object.fromEntries(Object.keys(DEFAULT_CONFIG.modules).map((m) => [m, (c.modules || {})[m] !== false]));
   c.protocols = Object.fromEntries(Object.keys(DEFAULT_CONFIG.protocols).map((p) => [p, !!(c.protocols || {})[p]]));
   if (!['auto', 'always', 'never'].includes(c.tls13Cert)) c.tls13Cert = 'auto';
@@ -86,13 +98,91 @@ function sanitize(input) {
   return Object.fromEntries(Object.keys(DEFAULT_CONFIG).map((k) => [k, c[k]]));
 }
 
-function loadConfig() {
-  try { return sanitize(JSON.parse(fs.readFileSync(CONFIG, 'utf8'))); } catch { return { ...DEFAULT_CONFIG }; }
+// ---- New default ports ----
+// A saved configuration has port lists of its own. So that it gets ports that later versions add
+// to the defaults, config.json also holds the default lists it has seen (defaultPortsSeen): what
+// is in the defaults but not there is new and gets added. Ports that were removed from the lists
+// stay out, because they have been seen. What was added is kept as portsAdded until dismissed.
+const PORT_LISTS = { ports: 'tcp', udpPorts: 'udp' };
+const seenNow = () => Object.fromEntries(Object.entries(PORT_LISTS).map(([k, transport]) => [k, formatPorts(parsePorts(DEFAULT_CONFIG[k], transport))]));
+
+// Files from before defaultPortsSeen: the ports that versions after the first one added, by version.
+const LATER_DEFAULTS = [
+  { ports: '8006, 8007, 902, 5988, 5989, 427, 5480, 7444, 1514, 22443, 4172', udpPorts: '22443/dtls' },
+  { ports: '5000, 5001, 5005, 5006, 6690, 6281, 5510, 9900, 9901, 16509, 16514, 8081, 9000, 9001, 5700-5703, 873, 111, 2049, 3260, 548, 3493, 3551' },
+  { ports: '554, 8554, 10554, 322, 7441, 7447, 1935, 81, 8000, 8899, 2020, 37777, 34567' },
+];
+const keys = (spec, transport) => parsePorts(spec || '', transport).map(portKey);
+/** The default ports such a file can have seen: a version's ports count as seen when it has any of them, or when its list is not based on the defaults at all. */
+function guessSeen(saved, k, transport) {
+  const has = new Set(keys(saved[k], transport));
+  const later = LATER_DEFAULTS.map((v) => keys(v[k], transport));
+  const added = new Set(later.flat());
+  const all = keys(DEFAULT_CONFIG[k], transport);
+  const first = all.filter((x) => !added.has(x) && FIRST_DEFAULTS[k].has(x));
+  const based = first.filter((x) => has.has(x)).length >= first.length / 2;
+  return new Set([...first, ...later.filter((v) => !based || v.some((x) => has.has(x))).flat()]);
 }
-function saveConfig(cfg) {
+const FIRST_DEFAULTS = {
+  ports: new Set(keys('22, 2222, 443, 8443, 4443, 9443, 10443, 465, 993, 995, 636, 990, 992, 994, 853, 5061, 5986, 8883, 5223, 6697, 25, 587, 110, 143, 21, 389, 3389, 5432, 3306, 5222, '
+    + '23, 80, 8080, 88, 139, 445, 1433, 1194, 1723, 5900-5903, 2083, 2379, 4460, 6514, 9093, 9200, 10250, 27017', 'tcp')),
+  udpPorts: new Set(keys('500/ike, 4500/ike, 623/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls', 'udp')),
+};
+
+/** Default ports that are new to a saved configuration: { ports, udpPorts } as text, '' for none. An empty list means "none of these" and stays empty; one with mistakes is left alone. */
+function newDefaultPorts(saved) {
+  const out = {};
+  for (const [k, transport] of Object.entries(PORT_LISTS)) {
+    out[k] = '';
+    if (typeof saved[k] !== 'string' || !saved[k].trim()) continue;
+    try {
+      const seen = saved.defaultPortsSeen?.[k] != null ? new Set(keys(saved.defaultPortsSeen[k], transport)) : guessSeen(saved, k, transport);
+      const has = new Set(keys(saved[k], transport));
+      out[k] = formatPorts(parsePorts(DEFAULT_CONFIG[k], transport).filter((p) => !seen.has(portKey(p)) && !has.has(portKey(p)))).split(',').filter(Boolean).join(', ');
+    } catch { /* a mistake in the list: reported when it is used */ }
+  }
+  return out;
+}
+
+function readSaved() { try { const c = JSON.parse(fs.readFileSync(CONFIG, 'utf8')); return c && typeof c === 'object' ? c : null; } catch { return null; } }
+function writeSaved(cfg, portsAdded) {
   const c = sanitize(cfg);
-  fs.writeFileSync(CONFIG, JSON.stringify(c, null, 2));
+  fs.writeFileSync(CONFIG, JSON.stringify({ ...c, defaultPortsSeen: seenNow(), ...(portsAdded && { portsAdded }) }, null, 2));
   return c;
+}
+
+/** The saved configuration, with default ports added that are new since it was last saved. */
+function loadConfig() {
+  const saved = readSaved();
+  if (!saved) return { ...DEFAULT_CONFIG };
+  const c = sanitize(saved);
+  const added = newDefaultPorts(saved);
+  if (!added.ports && !added.udpPorts) return c;
+  const previous = { ports: c.ports, udpPorts: c.udpPorts };
+  for (const k of Object.keys(PORT_LISTS)) if (added[k]) c[k] = `${c[k].replace(/[\s,]+$/, '')}, ${added[k]}`;
+  console.log(`New default ports were added to the saved configuration: ${[added.ports && `TCP ${added.ports}`, added.udpPorts && `UDP ${added.udpPorts}`].filter(Boolean).join('; ')}`);
+  try { writeSaved(c, { at: new Date().toISOString(), ...added, previous, updated: { ports: c.ports, udpPorts: c.udpPorts } }); }
+  catch (e) { console.error(`Could not save them (${e.message}): they are used, and will be added again at the next start`); }
+  return c;
+}
+const saveConfig = (cfg) => writeSaved(cfg, readSaved()?.portsAdded);
+
+/** The ports loadConfig() added, until that is dismissed or undone: { at, ports, udpPorts }, else null. */
+function portsAdded() {
+  const a = readSaved()?.portsAdded;
+  return a ? { at: a.at, ports: a.ports, udpPorts: a.udpPorts } : null;
+}
+/** Take note of the added ports; with `undo`, also take them out of the lists again. Returns the configuration. */
+function settlePortsAdded(cfg, undo) {
+  const a = readSaved()?.portsAdded; const c = { ...cfg };
+  if (a && undo) {
+    for (const k of Object.keys(PORT_LISTS)) {
+      const drop = new Set(String(a[k] || '').split(/[\s,]+/).filter(Boolean));
+      if (c[k] === a.updated?.[k]) c[k] = a.previous[k]; // unchanged since: exactly the text it was
+      else c[k] = c[k].split(/[\s,]+/).filter((x) => x && !drop.has(x)).join(', ');
+    }
+  }
+  return writeSaved(c, null);
 }
 
 const scanFile = (id) => path.join(SCANS, `${id.replace(/[^\w-]/g, '')}.json`);
@@ -128,6 +218,9 @@ function markInterrupted() {
   return ids;
 }
 
+/** What a scan covers. Scans are only compared with each other when this is the same. */
+const targetsKey = (c) => `${c?.targets}|${c?.ports}|${c?.udpPorts}${c?.checkIndustrial ? '|industrial' : ''}`;
+
 function listScans() {
   return fs.readdirSync(SCANS).filter((f) => f.endsWith('.json')).map((f) => {
     try {
@@ -137,7 +230,7 @@ function listScans() {
       for (const r of tls) grades[r.grade] = (grades[r.grade] || 0) + 1;
       return { id: d.id, status: d.status, startedAt: d.startedAt, finishedAt: d.finishedAt, trigger: d.trigger,
         endpoints: d.results.length, tlsEndpoints: tls.length, grades, changes: (d.changes || []).filter((c) => c.severity !== 'info').length,
-        targetsKey: `${d.config?.targets}|${d.config?.ports}|${d.config?.udpPorts}` };
+        targetsKey: targetsKey(d.config) };
     } catch { return null; }
   }).filter(Boolean).sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
 }
@@ -147,4 +240,4 @@ function prune(keep) {
   for (const s of list.slice(keep)) deleteScan(s.id);
 }
 
-module.exports = { markInterrupted, loadConfig, saveConfig, saveScan, loadScan, deleteScan, listScans, prune, DEFAULT_CONFIG, sanitize };
+module.exports = { markInterrupted, loadConfig, saveConfig, portsAdded, settlePortsAdded, newDefaultPorts, targetsKey, saveScan, loadScan, deleteScan, listScans, prune, DEFAULT_CONFIG, sanitize };

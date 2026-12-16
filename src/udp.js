@@ -1,5 +1,5 @@
 'use strict';
-// Shared UDP request/response helper for the IPMI and SNMP modules.
+// Shared UDP request/response helper for the modules that speak UDP (IPMI, SNMP, SIP, L2TP ...).
 // One dgram socket per probe, connect()ed to the target so that an ICMP
 // port-unreachable surfaces as ECONNREFUSED (reported as { closed: true }).
 const dgram = require('dgram');
@@ -8,6 +8,7 @@ const net = require('net');
 /**
  * Send `packet` to target:port and wait for a datagram accepted by `match(msg)`.
  * Retransmits (same socket) up to `tries` times, `timeout` ms apart.
+ * `opts.followUp(msg)` may return a last packet to send from the same port before it is closed.
  * Resolves { data, rinfo } | { closed: true } | { timeout: true } | { error }. Never rejects.
  */
 function udpExchange(target, port, packet, match = () => true, opts = {}) {
@@ -29,7 +30,10 @@ function udpExchange(target, port, packet, match = () => true, opts = {}) {
     sock.on('message', (msg, rinfo) => {
       let ok = false;
       try { ok = match(msg); } catch { ok = false; }
-      if (ok) done({ data: msg, rinfo });
+      if (!ok || finished) return;
+      let last = null;
+      try { last = opts.followUp ? opts.followUp(msg) : null; } catch { last = null; }
+      if (last) sock.send(last, () => done({ data: msg, rinfo })); else done({ data: msg, rinfo });
     });
     const send = () => {
       if (finished) return;

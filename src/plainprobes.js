@@ -3,7 +3,8 @@
 // named by what answers on it and not by its number: rsync, NFS and rpcbind (ONC RPC), iSCSI, AFP,
 // Network UPS Tools, apcupsd and libvirt, the storage and management ports of NAS systems
 // (Synology DSM, TrueNAS, Unraid); and RTSP, RTMP and the private protocols of Dahua and
-// Reolink, the video ports of IP cameras and recorders. Each probe sends one harmless request (an
+// Reolink, the video ports of IP cameras and recorders. Those of corporate networks (message
+// brokers, databases, SAP, network gear) are in corpprobes.js. Each probe sends one harmless request (an
 // RPC NULL call, a status query, the first step of a discovery login) and never
 // credentials. It resolves to null when the answer is not the protocol's, else to
 // { banner, findings?, note? }: what answered, findings beyond "no encryption", and what to
@@ -11,18 +12,8 @@
 const crypto = require('crypto');
 const { connect, IO } = require('./tls/conn');
 const { authChallenge } = require('./plaintext');
-
-/** One request on a new connection; resolves to what came back (empty when nothing did). */
-async function exchange(target, request, complete, timeout = 4000) {
-  let io;
-  try {
-    const sock = await connect(target.ip || target.host, target.port, target.connectTimeout || 5000, target.connectRetries ?? 0, target.stats);
-    io = new IO(sock, target.readTimeout || 6000);
-    io.write(request);
-    return (await io.read(complete, Math.min(timeout, target.readTimeout || 6000))).data;
-  } catch { return Buffer.alloc(0); } finally { if (io) io.close(); }
-}
-const u32s = (values) => { const b = Buffer.alloc(values.length * 4); values.forEach((v, i) => b.writeUInt32BE(v >>> 0, i * 4)); return b; };
+const { exchange, u32s } = require('./exchange');
+const corporate = require('./corpprobes');
 
 // ---- ONC RPC over TCP (RFC 5531): record marking, AUTH_NONE calls ----
 const RPC_PROGRAMS = { 100000: 'portmapper', 100003: 'nfs', 100005: 'mountd', 100011: 'rquotad', 100021: 'nlockmgr', 100024: 'status', 100227: 'nfs_acl' };
@@ -289,6 +280,6 @@ async function reolink(target) {
   return { banner: 'Reolink private protocol (Baichuan)', note: 'No TLS: the vendor\'s own encryption' };
 }
 
-const PROBES = { rsync, nfs, rpcbind, iscsi, afp, nut, apcupsd, libvirt, rtsp, rtmp, dahua, dhip, reolink };
+const PROBES = { rsync, nfs, rpcbind, iscsi, afp, nut, apcupsd, libvirt, rtsp, rtmp, dahua, dhip, reolink, ...corporate.PROBES };
 
 module.exports = { PROBES, rpcCall, rpcRecords, rpcReply };

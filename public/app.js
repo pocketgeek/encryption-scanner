@@ -15,7 +15,7 @@ const PROTOS = [...TLS_PROTOS, 'RDP-STD', 'SSH-1', 'SSH-2', 'IKEv1', 'IKEv2'];
 // Protocols reported by the other modules (SMB, SQL Server, DTLS, QUIC, SNMP, IPMI, ...): status by name.
 function protoStatusOf(p) {
   if (PROTO_STATUS[p]) return PROTO_STATUS[p];
-  if (/^(SMB1|PPTP|SNMPv1|SNMPv2c|IPMI ?1\.5|DTLS ?1\.0$)/i.test(p)) return /SMB1|PPTP|IPMI/i.test(p) ? 'critical' : 'serious';
+  if (/^(SMB1|PPTP|SNMPv1|SNMPv2c|IPMI ?1\.5|DTLS ?1\.0$|SIP$|L2TP|Modbus|S7comm|ISO-on-TCP|BACnet)/i.test(p)) return /SMB1|PPTP|IPMI|Modbus/i.test(p) ? 'critical' : 'serious';
   if (/^(SMB ?2|IPMI ?2|VNC)/i.test(p)) return 'warning';
   if (/^(SMB ?3|DTLS ?1\.[23]|QUIC|SNMPv3|Kerberos|OpenVPN|WireGuard|TDS ?8)/i.test(p)) return 'good';
   return 'neutral';
@@ -40,14 +40,14 @@ const NAME_SOURCE = { dns: 'reverse DNS', '/etc/hosts': '/etc/hosts', mdns: 'mDN
 const altNames = (r) => { const p = ptrNames(r); return [...(r.ip && r.ip !== r.host ? [r.ip] : []), ...p.slice(0, 3), ...(p.length > 3 ? [`+${p.length - 3} more`] : [])]; };
 const rowKey = (r) => `${r.host}|${r.ip}|${r.port}|${r.transport || 'tcp'}`;
 /** Rows that are not targets: found on a target's address under another server name, or without one. */
-const FOUND = { name: 'found by server name', address: 'by address, no server name' };
+const FOUND = { name: 'found by server name', address: 'by address, no server name', sqlbrowser: 'port given by SQL Server Browser' };
 const SNI_RESULT = { refused: 'refused', none: 'no certificate received', own: 'its own certificate, listed separately', used: 'accepted; the address is analysed under it' };
 const sniResult = (x) => SNI_RESULT[x.result] || (x.result === 'same' ? `same certificate as ${x.as || 'without a name'}` : x.result);
 const portLabel = (r) => `${r.port}${r.transport === 'udp' ? '/udp' : ''}`;
 const ikeItems = (r) => r.ike ? [...(r.ike.ikev2?.encryption || []), ...(r.ike.ikev2?.prf || []), ...(r.ike.ikev2?.integrity || []), ...(r.ike.ikev2?.dhGroups || []),
   ...(r.ike.ikev1?.transforms || []).map((t) => ({ ...t, name: `${t.enc}/${t.hash}/${t.auth}/${t.group}` }))] : [];
-/** Open but not encrypted (and analysed without error). */
-const isPlain = (r) => !isEnc(r) && !r.error;
+/** Open but not encrypted (and analysed without error). Ports nothing was sent to (printers, industrial) are neither. */
+const isPlain = (r) => !isEnc(r) && !r.error && !r.notProbed;
 const NO_ENC = '__none';
 const hasProto = (r, p) => (p === NO_ENC ? isPlain(r) : (r.protocolList || []).includes(p));
 const sshAlgs = (r) => r.ssh?.algorithms ? Object.values(r.ssh.algorithms).flat() : [];
@@ -132,13 +132,14 @@ function renderSummary() {
   const rs = state.results;
   const tls = rs.filter(isEnc);
   const plain = rs.filter(isPlain);
-  const errs = rs.length - tls.length - plain.length;
+  const held = rs.filter((r) => r.notProbed).length;
+  const errs = rs.length - tls.length - plain.length - held;
   const legacy = tls.filter((r) => (r.protocolList || []).some((p) => ['SSLv2', 'SSLv3', 'TLS1.0', 'TLS1.1', 'SSH-1', 'RDP-STD', 'IKEv1'].includes(p)));
   const crit = rs.filter((r) => worstSev(r) >= 3);
   const certBad = tls.filter((r) => r.certStatus === 'bad' || r.certStatus === 'warn');
   const insecureCiphers = tls.filter((r) => Object.values(r.protocols || {}).some((p) => (p.ciphers || []).some((c) => c.strength === 'insecure')) || [...sshAlgs(r), ...ikeItems(r)].some((a) => a.strength === 'insecure') || (r.rdp?.encryptionMethods || []).length > 0);
   const tiles = [
-    ['Endpoints', rs.length, `${tls.length} encrypted · ${plain.length} unencrypted${errs ? ` · ${errs} not analysed` : ''}`],
+    ['Endpoints', rs.length, `${tls.length} encrypted · ${plain.length} unencrypted${errs ? ` · ${errs} not analysed` : ''}${held ? ` · ${held} left alone` : ''}`],
     ['Encrypted', tls.length, `${tls.filter((r) => r.tls).length} TLS · ${tls.filter((r) => r.ssh).length} SSH · ${tls.filter((r) => r.rdp).length} RDP · ${tls.filter((r) => r.ike).length} IKE · ${tls.filter((r) => r.proto).length} other`],
     ['Unencrypted', plain.length, `${plain.filter((r) => (r.findings || []).length).length} with findings${plainServices(plain)}`],
     ['High / critical findings', crit.length, `endpoints (${crit.filter(isEnc).length} encrypted, ${crit.filter(isPlain).length} unencrypted)`],
@@ -216,7 +217,7 @@ function renderTable() {
   const fg = $('#fGrade').value; const fp = $('#fProto').value; const fs = $('#fService').value;
   const onlyIssues = $('#fIssues').checked; const nonTls = $('#fNonTls').checked; const noPq = $('#fNoPq').checked;
   let rows = state.results.filter((r) => {
-    if (isPlain(r) && !nonTls) return false;
+    if ((isPlain(r) || r.notProbed) && !nonTls) return false;
     if (noPq && !(pqOf(r) === false || isPlain(r))) return false;
     if (fg && (fg === NOT_GRADED ? GRADE_ORDER.includes(r.grade) : r.grade !== fg)) return false;
     if (fp && !hasProto(r, fp)) return false;
@@ -256,7 +257,7 @@ function renderTable() {
       <td class="num">${esc(portLabel(r))}</td>
       <td>${serviceOf(r) === 'unknown' ? '<span class="muted" title="The port is open, but the scanner did not recognise what answers on it">unknown</span>' : esc(r.service)}</td>
       <td>${r.error && !isEnc(r) ? badge('serious', '▲', 'error', r.error) : r.grade ? gradeEl(r.grade) : '<span class="muted">—</span>'}</td>
-      <td>${isEnc(r) ? (r.protocolList || []).map(protoBadge).join('') : r.error ? '' : r.http?.redirectsToHttps ? badge('neutral', '→', 'no encryption, redirects to HTTPS') : badge('critical', '✖', 'no encryption')}</td>
+      <td>${isEnc(r) ? (r.protocolList || []).map(protoBadge).join('') : r.error ? '' : r.notProbed ? badge('neutral', '–', 'not probed') : r.http?.redirectsToHttps ? badge('neutral', '→', 'no encryption, redirects to HTTPS') : badge('critical', '✖', 'no encryption')}</td>
       <td>${(() => { const v = pqOf(r); return v === true ? badge('good', '✔', 'PQ') : v === false ? badge('warning', '●', 'classical') : isPlain(r) ? badge('neutral', '', 'N/A', 'not encrypted: no key exchange to rate') : '<span class="muted" title="key exchange not determined">—</span>'; })()}</td>
       <td class="num">${isEnc(r) ? (wk ? badge('serious', '▲', String(wk)) : badge('good', '✔', '0')) : ''}</td>
       <td>${leaf ? `${certKind ? badge(certKind[0], certKind[1], r.certStatus) : ''} ${esc(leaf.subject?.CN || leaf.subject?.text || '')}`
@@ -342,7 +343,7 @@ function openDetail(key) {
     ['Server names tried', (r.sniNames || []).map((x) => `${esc(x.name || '(no name)')} <span class="muted">${esc(sniResult(x))}</span>`).join('<br>')],
     ['Scanned', esc(r.startedAt)],
     ['Connection attempts', r.connectStats ? `${r.connectStats.ok} ok${r.connectStats.failed ? ` · <b>${r.connectStats.failed} timed out</b> (retried on fresh connections)` : ''}` : ''],
-    ['Analysis reused from', r.sharedWith ? `${esc(r.sharedWith)} (same address and port; SNI does not affect this protocol)` : ''], ['Duration / handshakes', `${(r.durationMs / 1000).toFixed(1)} s / ${r.probes}`], ['Error', r.error ? esc(r.error) : '']]);
+    ['Analysis reused from', r.sharedWith ? `${esc(r.sharedWith)} (same address and port; SNI does not affect this protocol)` : ''], ['Duration / handshakes', `${(r.durationMs / 1000).toFixed(1)} s / ${r.probes}`], ['Error', r.error ? esc(r.error) : ''], ['Note', esc(r.note || '')]]);
 
   const findingsHtml = () => (r.findings || []).length ? r.findings.map((f) => `<div class="finding">${sevBadge(f.severity)} <b>${esc(f.title)}</b> <span class="muted">· ${esc(f.category)}</span>${f.detail ? `<div class="d">${esc(f.detail)}</div>` : ''}</div>`).join('') : '<p class="muted">No findings.</p>';
   if ((r.changes || []).length) {
@@ -609,6 +610,26 @@ async function saveConfigFromForm(quiet) {
 }
 $('#configForm').addEventListener('submit', (e) => { e.preventDefault(); saveConfigFromForm(false).catch((err) => { $('#saveMsg').textContent = err.message; }); });
 $('#btnDefaults').addEventListener('click', () => { fillForm(state.defaults); $('#saveMsg').textContent = 'Defaults loaded — press Save to keep them.'; });
+const setPorts = (c) => { const f = $('#configForm').elements; f.ports.value = c.ports; f.udpPorts.value = c.udpPorts; };
+$('#btnDefaultPorts').addEventListener('click', () => { setPorts(state.defaults); $('#portsMsg').textContent = 'Default ports loaded — press Save configuration to keep them.'; });
+$('#configForm').addEventListener('submit', () => { $('#portsMsg').textContent = ''; });
+
+/** Default ports that an update brought and that were added to the saved lists: shown until dismissed or undone. */
+function renderPortsAdded(a) {
+  const el = $('#portsAdded');
+  el.hidden = !a;
+  if (!a) return;
+  $('#portsAddedText').innerHTML = `<b>New default ports were added to your configuration</b> by an update on ${esc(new Date(a.at).toLocaleDateString())}. ${[a.ports && `TCP: <span class="mono">${esc(a.ports)}</span>`, a.udpPorts && `UDP: <span class="mono">${esc(a.udpPorts)}</span>`].filter(Boolean).join(' · ')}`;
+}
+const settlePortsAdded = (undo) => async () => {
+  try {
+    const { config } = await api('/api/config/ports-added', { method: 'POST', body: JSON.stringify({ undo }) });
+    state.config = config; renderPortsAdded(null);
+    if (undo) { setPorts(config); $('#portsMsg').textContent = 'The added ports were removed again.'; }
+  } catch (err) { alertMsg(err.message); }
+};
+$('#portsAddedKeep').addEventListener('click', settlePortsAdded(false));
+$('#portsAddedUndo').addEventListener('click', settlePortsAdded(true));
 
 // ---------- module details (generic, any JSON) ----------
 const humanKey = (k) => String(k).replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').replace(/^./, (c) => c.toUpperCase());
@@ -670,8 +691,8 @@ pf.addEventListener('submit', async (e) => {
 $('#probeStop').addEventListener('click', () => probeState.current && api(`/api/probe/${probeState.current}/stop`, { method: 'POST' }));
 
 // Services the scanner analyses on UDP (others, e.g. DNS/NTP, have no encryption to rate)
-const UDP_SCANNABLE = new Set(['ike', 'ike-natt', 'ipmi', 'snmp', 'quic', 'dtls', 'rdp-udp (dtls)', 'coap-dtls', 'openvpn', 'wireguard']);
-const DEFAULT_PORT_SVC = { 22: 'ssh', 25: 'smtp', 587: 'smtp', 110: 'pop3', 143: 'imap', 21: 'ftp', 389: 'ldap', 5432: 'postgres', 3306: 'mysql', 3389: 'rdp', 445: 'smb', 139: 'smb', 1433: 'mssql', 88: 'kerberos', 1723: 'pptp', 1194: 'openvpn' };
+const UDP_SCANNABLE = new Set(['ike', 'ike-natt', 'ipmi', 'snmp', 'quic', 'dtls', 'rdp-udp (dtls)', 'coap-dtls', 'openvpn', 'wireguard', 'sqlbrowser', 'sip', 'l2tp', 'bacnet']);
+const DEFAULT_PORT_SVC = { 22: 'ssh', 25: 'smtp', 587: 'smtp', 110: 'pop3', 143: 'imap', 21: 'ftp', 389: 'ldap', 5432: 'postgres', 3306: 'mysql', 3389: 'rdp', 445: 'smb', 139: 'smb', 1433: 'mssql', 88: 'kerberos', 1723: 'pptp', 1194: 'openvpn', 5060: 'sip' };
 const HINTABLE = new Set(['ssh', 'smtp', 'pop3', 'imap', 'ftp', 'ldap', 'postgres', 'mysql', 'rdp', 'xmpp', 'nntp', 'sieve', 'vnc', 'smb', 'mssql', 'telnet', 'http']);
 function probeHint(e) {
   if (e.transport === 'udp') {
@@ -750,8 +771,8 @@ function renderProbeHistory() {
 
 // ---------- boot ----------
 (async function init() {
-  const { config, defaults } = await api('/api/config');
-  state.config = config; state.defaults = defaults; fillForm(config);
+  const { config, defaults, portsAdded } = await api('/api/config');
+  state.config = config; state.defaults = defaults; fillForm(config); renderPortsAdded(portsAdded);
   const cur = await api('/api/scan/current');
   if (cur) {
     setStatus(cur); state.results = cur.results; state.changes = cur.changes || []; state.viewingId = cur.id; state.live = cur.status === 'running';

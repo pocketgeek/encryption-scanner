@@ -9,6 +9,7 @@ const modules = require('./modules');
 const { diffScans } = require('./changes');
 const { resolveFresh, hostNames } = require('./dns');
 const { detectIKE } = require('./ike/ike');
+const { holdBack, INDUSTRIAL_PORTS } = require('./guard');
 
 function tcpOnce(ip, port, timeout) {
   return new Promise((resolve) => {
@@ -30,11 +31,13 @@ async function tcpCheck(ip, port, timeout, retries = 0) {
   return { state: 'filtered', attempts };
 }
 
-/** Default port list: TCP from cfg.ports plus UDP from cfg.udpPorts. */
+/** Default port list: TCP from cfg.ports plus UDP from cfg.udpPorts, plus those of the industrial protocols while their option is on. */
 function defaultPortList(cfg) {
   const tcp = parsePorts(cfg.ports);
   const udp = parsePorts(cfg.udpPorts ?? (cfg.checkIKE ? cfg.ikePorts || '500' : ''), 'udp');
-  return [...tcp, ...udp];
+  const list = [...tcp, ...udp];
+  if (cfg.checkIndustrial === true) for (const p of INDUSTRIAL_PORTS) if (!list.some((x) => x.port === p.port && x.transport === p.transport)) list.push({ ...p });
+  return list;
 }
 
 // Detectors tried, in order, on a UDP port with no known service.
@@ -45,12 +48,13 @@ const UDP_GUESS = ['ike', 'dtls', 'quic', 'openvpn', 'snmp', 'ipmi'];
  * Returns the service name that answered, or null.
  */
 async function udpDetect(p, cfg) {
+  if (holdBack('udp', p.port, p.service, cfg)) return null;
   const timeout = Math.min(cfg.connectTimeoutMs, 3000);
   const t = { ip: p.ip, host: p.host, port: p.port, transport: 'udp', connectTimeout: timeout, readTimeout: timeout, sni: p.isName ? p.host : null };
   const svc = p.service || modules.UDP_PORTS[p.port] || null;
   const tryOne = async (name) => {
     if (name === 'ike') return cfg.checkIKE !== false && (await detectIKE(t, { timeout })) ? 'ike' : null;
-    if (cfg.modules?.[name] === false) return null;
+    if (!modules.isEnabled(name, cfg)) return null;
     const mod = modules.load(name);
     if (!mod || typeof mod.detect !== 'function') return null;
     if (name === 'wireguard') return 'wireguard'; // silent by design: analyse to report closed vs open|filtered
@@ -174,7 +178,7 @@ class Scan extends EventEmitter {
     const names = nm ? { ptr: nm.names, ptrSource: nm.source, ...(nm.mac ? { mac: nm.mac } : {}) } : {};
     // Names an excluded host is known by are never sent anywhere, not even as SNI
     const known = (nm?.names || []).filter((n) => !this.exclusions || !this.exclusions.hasName(n));
-    const ctx = { log: (m) => this.log(m), signal: this.signal };
+    const ctx = { log: (m) => this.log(m), signal: this.signal, once: {} };
     const group = p.names.map((n) => ({ host: n.host, isName: n.isName, ip: p.ip, port: p.port, transport: p.transport, service: p.service }));
     const { ip, port, transport } = group[0];
     const where = (host) => `${host}:${port}/${transport}`;
@@ -188,7 +192,7 @@ class Scan extends EventEmitter {
         continue;
       }
       // a target name gets its own row, so the address does not borrow it as a server name
-      const target = { host: ep.host, ip, port, service: ep.service, hostIsName: ep.isName,
+      const target = { host: ep.host, ip, port, service: ep.service, hostIsName: ep.isName, ...(p.found && { found: p.found }),
         names: known.filter((n) => !listed.some((l) => l.toLowerCase() === n.toLowerCase())),
         sni: ep.isName ? ep.host : (cfg.defaultSni || null),
         connectTimeout: cfg.connectTimeoutMs, readTimeout: cfg.readTimeoutMs, connectRetries: cfg.connectRetries ?? 3 };
@@ -208,6 +212,9 @@ class Scan extends EventEmitter {
       this.state.analysis.total += found.length;
       rows.push(...found);
     }
+    const instances = rows[0]?.service === 'sqlbrowser' ? rows[0].proto?.details?.instances || [] : [];
+    if (instances.length) await this.followInstances(p, instances);
+    if (this.signal.aborted) return;
     const analysed = rows.filter((r) => r.tls && !r.sniRefused).map((r) => r.host);
     for (const res of rows) {
       this.state.analysis.done++;
@@ -223,11 +230,34 @@ class Scan extends EventEmitter {
       this.emit('result', res);
       if (res.sharedWith) this.log(`${where(res.host)} same address as ${res.sharedWith}; reused its ${res.service && res.service !== 'unknown' ? res.service : 'result'} analysis`);
       else {
-        this.log(`${where(res.host)} ${res.encrypted ? `grade ${res.grade} [${(res.protocolList || []).join(' ')}]` : res.error ? `error: ${res.error}` : 'no encryption detected'} (${res.probes} probes, ${(res.durationMs / 1000).toFixed(1)}s)`,
+        this.log(`${where(res.host)} ${res.encrypted ? `grade ${res.grade} [${(res.protocolList || []).join(' ')}]` : res.error ? `error: ${res.error}` : res.notProbed ? 'open, nothing sent' : 'no encryption detected'} (${res.probes} probes, ${(res.durationMs / 1000).toFixed(1)}s)`,
           res.error ? 'warn' : 'info');
       }
     }
     this.progress();
+  }
+
+  /**
+   * The TCP ports that SQL Server Browser gave for its instances, which are usually dynamic and
+   * on no port list: checks and analyses those that this scan does not have yet. A target with
+   * ports of its own is left at those.
+   */
+  async followInstances(p, instances) {
+    for (const x of instances) {
+      const where = `${p.ip}:${x.tcpPort}`; const key = `${p.ip}|tcp|${x.tcpPort}`;
+      if (!x.tcpPort || this.known.has(key)) continue;
+      if (p.explicit) { this.log(`SQL Server instance ${x.instance} is on ${where}: not scanned, as this target has its own port list`); continue; }
+      const pr = { ...p, port: x.tcpPort, transport: 'tcp', service: 'mssql', found: 'sqlbrowser' };
+      this.known.set(key, pr);
+      this.state.discovery.total++;
+      const r = await tcpCheck(p.ip, x.tcpPort, this.cfg.connectTimeoutMs, this.cfg.discoveryRetries ?? 2);
+      this.state.discovery.done++;
+      if (this.signal.aborted) return;
+      if (r.state !== 'open') { this.log(`SQL Server instance ${x.instance} is on ${where}, which is ${r.state}`); continue; }
+      this.state.discovery.open++;
+      this.log(`open ${where}/tcp (SQL Server instance ${x.instance}, from SQL Server Browser)`);
+      this.enqueue(pr);
+    }
   }
 
   async run() {
@@ -248,12 +278,12 @@ class Scan extends EventEmitter {
 
       // ---- Discovery (TCP connect + UDP IKE) ----
       const probes = [];
-      const byKey = new Map(); // ip:port -> probe (names sharing an IP are probed once)
+      const byKey = this.known = new Map(); // ip:port -> probe (names sharing an IP are probed once)
       for (const h of endpoints) for (const p of h.ports) {
         const transport = p.transport || 'tcp';
         const key = `${h.ip}|${transport}|${p.port}`;
         const ex = byKey.get(key);
-        if (ex) { if (!ex.names.some((n) => n.host === h.host)) ex.names.push({ host: h.host, isName: h.isName }); ex.service = ex.service || p.service; continue; }
+        if (ex) { if (!ex.names.some((n) => n.host === h.host)) ex.names.push({ host: h.host, isName: h.isName }); ex.service = ex.service || p.service; ex.explicit = ex.explicit && h.explicit; continue; }
         const pr = { ...h, port: p.port, service: p.service, transport, names: [{ host: h.host, isName: h.isName }] };
         byKey.set(key, pr); probes.push(pr);
       }
@@ -286,7 +316,7 @@ class Scan extends EventEmitter {
           }
         } finally { a.busy = false; a.wake = null; slots.release(); }
       };
-      const analyse = (p) => {
+      const analyse = this.enqueue = (p) => {
         this.state.analysis.total += p.names.length;
         let a = addresses.get(p.ip);
         if (!a) addresses.set(p.ip, a = { queue: [], busy: false, wake: null });

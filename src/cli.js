@@ -4,12 +4,14 @@
 const net = require('net');
 const { EndpointAnalyzer } = require('./analyzer');
 const store = require('./store');
+const { holdBack } = require('./guard');
+const { UDP_SERVICES } = require('./targets');
 const { resolveFresh, hostNames } = require('./dns');
 const { analyzeIKEEndpoint, analyzeUDPModule, analyzeSites } = require('./analyzer');
 
 async function main() {
   const args = process.argv.slice(2);
-  if (!args.length) { console.error('usage: node src/cli.js host[:port] [--udp] [--service smtp|ssh|rdp|ike|smb|mssql|vnc|ipmi|snmp|quic|dtls|openvpn|...] [--sni name] [--json] [--quick]'); process.exit(2); }
+  if (!args.length) { console.error('usage: node src/cli.js host[:port] [--udp] [--service smtp|ssh|rdp|ike|smb|mssql|vnc|ipmi|snmp|quic|dtls|openvpn|sip|sqlbrowser|l2tp|...] [--sni name] [--industrial] [--json] [--quick]'); process.exit(2); }
   const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
   let target = args[0]; let port = 443;
   const v6 = target.match(/^\[(.+)\](?::(\d+))?$/);
@@ -17,6 +19,7 @@ async function main() {
   else if (!net.isIPv6(target) && target.includes(':')) { [target, port] = [target.split(':')[0], Number(target.split(':')[1])]; }
   const isName = !net.isIP(target);
   const cfg = { ...store.DEFAULT_CONFIG };
+  if (args.includes('--industrial')) cfg.checkIndustrial = true; // Modbus, Siemens S7, OPC UA, BACnet
   if (args.includes('--quick')) { cfg.enumerateCiphers = false; cfg.serverPreference = false; cfg.enumerateGroups = false; }
   const dns = await resolveFresh(target, cfg);
   if (!dns.addresses.length) { console.error(`DNS: ${target} did not resolve (${dns.error})`); process.exit(1); }
@@ -28,10 +31,11 @@ async function main() {
   t.names = nm.names;
   if (nm.names.length) process.stderr.write(`Names of ${t.ip}: ${nm.names.join(', ')} (${nm.source})\n`);
   const ctx = { log: (m) => process.stderr.write(`${m}\n`) };
-  const UDP_ONLY = ['ike', 'ipmi', 'snmp', 'quic', 'dtls', 'wireguard'];
-  const udp = args.includes('--udp') || UDP_ONLY.includes(opt('--service'));
+  const udp = args.includes('--udp') || UDP_SERVICES.has(opt('--service'));
   const udpSvc = opt('--service') || require('./modules').UDP_PORTS[port];
-  if (udp && !udpSvc) { console.error('UDP needs --service (ike, ipmi, snmp, quic, dtls, openvpn, wireguard, kerberos)'); process.exit(2); }
+  if (udp && !udpSvc) { console.error('UDP needs --service (ike, ipmi, snmp, quic, dtls, openvpn, wireguard, kerberos, sqlbrowser, sip, l2tp, bacnet)'); process.exit(2); }
+  const held = udp && holdBack('udp', port, opt('--service'), cfg);
+  if (held) { console.log(held); return; }
   const r = !udp ? await new EndpointAnalyzer(t, cfg, ctx).run()
     : udpSvc === 'ike' ? await analyzeIKEEndpoint(t, cfg, ctx) : await analyzeUDPModule(udpSvc, t, cfg, ctx);
   // Other sites on the same address and port, as a scan would look for: under the address's
@@ -50,7 +54,7 @@ function show(r) {
   if (r.proto || r.plaintext || r.http) {
     if (r.proto) console.log(`${r.proto.label}: protocols=${r.proto.protocolList.join(',') || '-'} encrypted=${r.proto.encrypted} tlsInside=${r.proto.tls}\n` + JSON.stringify(r.proto.details, null, 1));
     if (r.http) console.log('HTTP:', JSON.stringify(r.http));
-    if (r.plaintext) console.log(`No encryption: ${r.service}`);
+    if (r.plaintext) console.log(`No encryption: ${r.service}${r.banner ? `\n${r.banner}` : ''}`);
     if (!r.tls) {
       console.log('\nFindings:');
       for (const f of r.findings || []) console.log(`  [${f.severity}] ${f.title}${f.detail ? ' - ' + f.detail : ''}`);

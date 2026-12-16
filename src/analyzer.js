@@ -14,6 +14,9 @@ const { verifyChain } = require('./trust');
 const plain = require('./plaintext');
 const { PROBES: PLAIN_PROBES } = require('./plainprobes');
 const modules = require('./modules');
+const webchecks = require('./webchecks');
+const { holdBack } = require('./guard');
+const { checkChannelBinding } = require('./ldap/binding');
 const { analyzeSSH, sshBanner } = require('./ssh/ssh');
 const { analyzeRDP, isRDP } = require('./rdp/rdp');
 const { analyzeIKE } = require('./ike/ike');
@@ -64,6 +67,8 @@ class EndpointAnalyzer {
     this.cfg = cfg;
     this.log = ctx.log || (() => {});
     this.signal = ctx.signal || { aborted: false };
+    this.once = ctx.once || {};   // answers of checks that are about the address and port, shared by the analyses under its other names
+    this.hint = target.service || null; // the service named in the configuration, before detection sets its own
     this.probes = 0;
     this.nameRefused = false;     // the server answered a hello with a fatal unrecognized_name alert
   }
@@ -106,6 +111,13 @@ class EndpointAnalyzer {
     if (!known && modules.moduleFor('tcp', 0, 'vnc', this.cfg)) {
       const vnc = modules.load('vnc');
       if (vnc && vnc.isWebSocketPort(this.t.port) && await vnc.detect({ ...this.t, websocket: true })) { this.t.service = 'vnc'; this.t.websocket = true; return 'module'; }
+    }
+    // Protocols that share no port with TLS: their own request first, which spares the service a
+    // TLS hello and the other guesses, and the log entries those leave. Not on their usual TLS ports.
+    const own = known || plain.PORT_SERVICE[this.t.port];
+    if (plain.ASK_FIRST.has(own) && this.cfg.checkPlaintext !== false) {
+      this.asked = own; this.answer = await PLAIN_PROBES[own](this.t); this.probes++;
+      if (this.answer) { this.t.service = own; return false; }
     }
     if (known && STARTTLS.has(known)) {
       if (await tryTLS(known)) { this.t.service = known; return true; }
@@ -279,7 +291,9 @@ class EndpointAnalyzer {
     const res = { host: this.t.host, port: this.t.port, sni: this.t.sni || null, service: null,
       tls: false, protocols: {}, groups: {}, features: {}, cert: null, findings: [], grade: null,
       startedAt: new Date(started).toISOString() };
-    if (this.t.found) res.found = this.t.found; // not a target: found on a target's address (see analyzeSites)
+    if (this.t.found) res.found = this.t.found; // not a target: found on a target's address (see analyzeSites, and Scan.followInstances)
+    const held = holdBack('tcp', this.t.port, this.t.service, this.cfg);
+    if (held) { res.note = held; res.notProbed = true; return this._finish(res, started); }
     try {
       let isTLS;
       const mod = modules.moduleFor('tcp', this.t.port, this.t.service, this.cfg);
@@ -353,8 +367,8 @@ class EndpointAnalyzer {
     // Storage, management and camera protocols (rsync, NFS, iSCSI, AFP, RTSP ...): named only when they answer their own probe
     let answer = null;
     const ask = async (service) => {
-      answer = await PLAIN_PROBES[service](this.t);
-      this.probes++;
+      if (service === this.asked) answer = this.answer; // detect() has asked already
+      else { answer = await PLAIN_PROBES[service](this.t); this.probes++; }
       if (answer) { res.banner = answer.banner; this.plainFindings = answer.findings || []; }
       return answer ? service : null;
     };
@@ -369,7 +383,7 @@ class EndpointAnalyzer {
         svc = second ? await ask(second) : null;
       }
     }
-    if (!svc) { res.note = 'Open port, no SSL/TLS detected'; return; }
+    if (!svc) { const use = plain.PORT_USE[this.t.port]; res.note = `Open port, no SSL/TLS detected${use ? `. By its number, possibly ${use}` : ''}`; return; }
     res.service = svc;
     res.plaintext = true;
     res.note = answer?.note || 'No encryption offered';
@@ -379,6 +393,25 @@ class EndpointAnalyzer {
       this.probes++;
       if (onvif) { res.banner = plain.onvifBanner(onvif); this.plainFindings = plain.onvifFindings(onvif); }
     }
+    if (res.http) {
+      const api = await this.webChecks(res, false);
+      if (api) res.service = api; // it answered as that API: more telling than "http"
+    }
+  }
+
+  /**
+   * Admin APIs, WinRM and AD certificate enrolment on a port that speaks HTTP or HTTPS: adds
+   * their findings, and what answered as the banner. Returns the name of the admin API, if any.
+   */
+  async webChecks(res, tls) {
+    if (this.cfg.checkAdminAPIs === false || this.signal.aborted) return null;
+    const run = async (key, fn) => { if (!(key in this.once)) { this.probes += 2; this.once[key] = await fn().catch(() => null); } return this.once[key]; };
+    const add = (r) => { if (r) { res.banner = [res.banner, r.banner].filter(Boolean).join('; ').slice(0, 300); this.accessFindings = [...(this.accessFindings || []), ...r.findings]; } return r; };
+    const api = webchecks.apiFor(this.t.port, this.hint);
+    if (api) return add(await run(api, () => webchecks.checkAPI(api, this.t, tls))) ? api : null;
+    if (tls && (this.hint ? /^winrm/.test(this.hint) : this.t.port === 5986)) add(await run('winrm', () => webchecks.checkWinRM(this.t)));
+    else if (/Microsoft-(IIS|HTTPAPI)/i.test(res.http?.server || '')) add(await run('certsrv', () => webchecks.checkCertsrv(this.t, tls)));
+    return null;
   }
 
   async _tls(res, started) {
@@ -506,6 +539,13 @@ class EndpointAnalyzer {
       // Web server over TLS: HSTS header
       const web = res.service === 'https' || (!this.t.wrap && !STARTTLS.has(res.service) && /^(h2|http\/1)/.test(res.features.alpn || ''));
       if (web && this.cfg.checkHTTP !== false && !this.signal.aborted) { this.probes++; res.http = await plain.checkHSTS(this.t); }
+      if (!this.t.wrap && !STARTTLS.has(res.service)) await this.webChecks(res, true);
+      // Domain controllers: can NTLM logins be relayed to LDAPS?
+      if (/^ldaps/.test(res.service || '') && this.cfg.checkLDAPBinding !== false && !this.signal.aborted) {
+        if (!('ldap' in this.once)) { this.probes += 3; this.once.ldap = await checkChannelBinding(this.t); }
+        const b = this.once.ldap;
+        if (b) { res.banner = b.banner; this.accessFindings = [...(this.accessFindings || []), ...b.findings]; }
+      }
     } catch (e) {
       if (e instanceof Aborted) res.error = 'aborted';
       else res.error = e.message;
@@ -528,6 +568,7 @@ class EndpointAnalyzer {
     if (res.proto) extra.push(...res.proto.findings);
     if (res.http) extra.push(...(res.tls ? plain.hstsFindings(res.http) : plain.httpFindings(res.http)));
     if (res.plaintext) extra.push(...plain.plaintextFindings(res.service), ...(this.plainFindings || []));
+    if (this.accessFindings) extra.push(...this.accessFindings);
     if (!res.encrypted && (res.plaintext || (res.proto && res.proto.protocolList.length))) {
       // Reachable without encryption (plaintext service, or a module that found no encryption)
       res.findings = sortFindings(extra);
@@ -541,7 +582,7 @@ class EndpointAnalyzer {
       res.findings = sortFindings([...g.findings, ...extra]); res.certStatus = g.certStatus;
       res.grade = res.proto ? worseGrade(g.grade, gradeFindings(res.proto.findings)) : g.grade;
       if (res.proto?.inconclusive) { res.grade = '?'; res.note = res.proto.inconclusive; } // encryption is there, but could not be rated
-      if (res.http && res.tls && g.grade && g.grade !== '?') res.grade = worseGrade(res.grade, gradeFindings(extra.filter((x) => x.category !== 'certificate')));
+      if ((res.http || this.accessFindings) && res.tls && g.grade && g.grade !== '?') res.grade = worseGrade(res.grade, gradeFindings(extra.filter((x) => x.category !== 'certificate')));
       if (st.failed) {
         const total = st.ok + st.failed;
         res.findings.push({ severity: 'info', category: 'connectivity', title: `Unreliable connectivity: ${st.failed} of ${total} connection attempts timed out`,
@@ -556,7 +597,7 @@ class EndpointAnalyzer {
   }
 }
 
-/** UDP protocol-module endpoint (IPMI, SNMP, DTLS, QUIC, OpenVPN, WireGuard, Kerberos). */
+/** UDP protocol-module endpoint (IPMI, SNMP, DTLS, QUIC, OpenVPN, WireGuard, Kerberos, SQL Server Browser, SIP, L2TP, BACnet). */
 async function analyzeUDPModule(name, target, cfg, ctx = {}) {
   const started = Date.now();
   const res = { host: target.host, ip: target.ip, port: target.port, transport: 'udp', service: name, tls: false,
