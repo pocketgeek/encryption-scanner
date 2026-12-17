@@ -41,7 +41,8 @@ const refused = (r) => r.status === 401 || r.status === 403;
 /**
  * Admin APIs. check(get) resolves to null when something else answers, else to
  * { version, open }: open is true when the API served a request without a login, false when it
- * asked for one, null when that could not be told.
+ * asked for one, null when that could not be told. `finding` replaces parts of the usual finding
+ * of an open one, `findings` are others.
  */
 const APIS = {
   docker: { label: 'Docker Engine API', title: 'Docker API open without a login',
@@ -91,13 +92,15 @@ const HINTS = { 'docker-tls': 'docker' };
 function apisFor(port, hint, cfg = {}, http = null) {
   const on = (name) => (HUBS[name] ? cfg.checkHomeAutomation !== false : cfg.checkAdminAPIs !== false);
   const named = HINTS[hint] || hint;
-  const names = APIS[named] ? [named] : hint && !/^(https?|tls)$/.test(hint) ? [] : [http?.hub, API_PORTS[port]];
+  // Daikin's adapters have no start page: asked for where a small web server on port 80 has none either
+  const pageless = port === 80 && !http?.hub && http?.finalStatus >= 400 && !http.server && !http.auth ? 'daikin' : null;
+  const names = APIS[named] ? [named] : hint && !/^(https?|tls)$/.test(hint) ? [] : [http?.hub || pageless, API_PORTS[port]];
   return [...new Set(names)].filter((name) => name && on(name));
 }
 
 async function checkAPI(name, target, tls) {
   const api = APIS[name];
-  const r = await api.check(requester(target, tls), (path, enough) => greeting(target, path, tls, enough)).catch(() => null);
+  const r = await api.check(requester(target, tls), (path, enough, say) => greeting(target, path, tls, enough, say), tls).catch(() => null);
   if (!r) return null;
   const readOnly = name === 'kubelet' && target.port === 10255;
   const label = r.label || api.label;
@@ -105,7 +108,7 @@ async function checkAPI(name, target, tls) {
     login: r.login ? label : null,
     findings: [...(r.findings || []), ...(!r.open ? [] : [readOnly
       ? { severity: 'high', category: 'authentication', title: 'Kubelet read-only port open', detail: 'Anyone who can reach the port can list the node\'s pods with their settings, which often include passwords in environment variables. Set readOnlyPort to 0.' }
-      : { severity: api.severity || 'critical', category: 'authentication', title: api.title.replace('Elasticsearch', label), detail: api.detail }])] };
+      : { severity: api.severity || 'critical', category: 'authentication', title: api.title.replace('Elasticsearch', label), detail: api.detail, ...r.finding }])] };
 }
 
 /** WinRM over HTTPS (5986): which logins it takes. */

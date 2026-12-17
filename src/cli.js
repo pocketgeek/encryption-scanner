@@ -33,7 +33,7 @@ async function main() {
   const ctx = { log: (m) => process.stderr.write(`${m}\n`) };
   const udp = args.includes('--udp') || UDP_SERVICES.has(opt('--service'));
   const udpSvc = opt('--service') || require('./modules').UDP_PORTS[port];
-  if (udp && !udpSvc) { console.error('UDP needs --service (ike, ipmi, snmp, quic, dtls, openvpn, wireguard, kerberos, sqlbrowser, sip, l2tp, knx, kasa, lifx, wiz, sma, goodwe, bacnet)'); process.exit(2); }
+  if (udp && !udpSvc) { console.error('UDP needs --service (ike, ipmi, snmp, quic, dtls, openvpn, wireguard, kerberos, sqlbrowser, sip, l2tp, knx, kasa, lifx, wiz, sma, goodwe, jura, miio, midea, gree, bacnet)'); process.exit(2); }
   const held = udp && holdBack('udp', port, opt('--service'), cfg);
   if (held) { console.log(held); return; }
   const r = !udp ? await new EndpointAnalyzer(t, cfg, ctx).run()

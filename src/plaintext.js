@@ -71,7 +71,8 @@ const PORT_SERVICE = { 23: 'telnet', 513: 'rlogin', 514: 'rsh', 512: 'rexec', 63
   554: 'rtsp', 8554: 'rtsp', 10554: 'rtsp', 7447: 'rtsp', 1935: 'rtmp', 37777: 'dahua', 2020: 'http', 8899: 'http',
   // Corporate networks. The TLS ports of these protocols are listed too: without TLS there, the plain protocol is asked for
   6380: 'redis', 5672: 'amqp', 5671: 'amqp', 9092: 'kafka', 9093: 'kafka', 9094: 'kafka', 1883: 'mqtt', 8883: 'mqtt', 11211: 'memcached', 2181: 'zookeeper',
-  9042: 'cassandra', 9142: 'cassandra', 1521: 'oracle', 2484: 'oracle', 3200: 'sap', 3299: 'sap', 3300: 'sap', 50000: 'db2', 5985: 'winrm', 4786: 'smartinstall', 49: 'tacacs', 1080: 'socks' };
+  9042: 'cassandra', 9142: 'cassandra', 1521: 'oracle', 2484: 'oracle', 3200: 'sap', 3299: 'sap', 3300: 'sap', 50000: 'db2', 5985: 'winrm', 4786: 'smartinstall', 49: 'tacacs', 1080: 'socks',
+  36669: 'mqtt' }; // Hisense TVs
 
 // Protocols that never share a port with their TLS form: asked for before a TLS hello is sent, and nothing else is sent when they answer
 const ASK_FIRST = new Set(['sap', 'smartinstall', 'tacacs', 'oracle', 'db2', 'amqp', 'kafka', 'mqtt', 'memcached', 'socks']);
@@ -79,7 +80,7 @@ const ASK_FIRST = new Set(['sap', 'smartinstall', 'tacacs', 'oracle', 'db2', 'am
 // What private protocols that cannot be confirmed usually have on a port: said in the note of an
 // unrecognised port, never used as its name. Home control, solar and battery systems, the management
 // controllers of servers, and NICE Uptivity (call recording) by its port tables; and syslog, whose receivers never answer.
-const PORT_USE = { 514: 'a syslog receiver, or rsh (remote shell)', 6668: 'a Tuya smart device (protocol 3.4 or later)', 5020: 'the Control4 director', 5021: 'the Control4 director (TLS)',
+const PORT_USE = { 514: 'a syslog receiver, or rsh (remote shell)', 51515: 'a JURA coffee machine', 6444: 'a Midea air conditioner or other appliance', 36669: 'the remote control of a Hisense TV', 6668: 'a Tuya smart device (protocol 3.4 or later)', 5020: 'the Control4 director', 5021: 'the Control4 director (TLS)',
   5033: 'an E3/DC home battery (RSCP)', 8899: 'a solar logger or inverter (Solarman, RCT Power, APsystems)', 10081: 'a Hoymiles solar gateway',
   623: 'virtual media of a server management controller (Supermicro)', 2068: 'the remote console of a server management controller (Cisco CIMC)', 3520: 'the remote console of a server management controller (Supermicro)',
   3900: 'the remote console of a server management controller (Lenovo, IBM)', 7578: 'the remote console of a server management controller (AMI)', 7582: 'the remote console of a server management controller (AMI, encrypted)',

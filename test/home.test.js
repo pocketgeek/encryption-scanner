@@ -34,7 +34,8 @@ const wsServe = (path, messages, close, html) => serve((s, d) => {
 
 t('tables: default and common ports, options, hints', () => {
   const def = defaultPortList(DEFAULT_CONFIG); const common = new Set(parsePorts(COMMON_TCP).map((p) => p.port));
-  for (const p of [...Object.keys(HUB_PORTS).map(Number), 6053, 9999, 55443, 6668, 51826, 21063, 41794, 41797, 5020, 5021]) { assert(def.some((x) => x.port === p && x.transport === 'tcp'), `default ${p}`); assert(common.has(p), `common ${p}`); }
+  // 49152 and 49154: where a WeMo may move to, but on Windows something else; scanned only when asked for
+  for (const p of [...Object.keys(HUB_PORTS).map(Number).filter((x) => ![49152, 49154].includes(x)), 6053, 9999, 55443, 6668, 51826, 21063, 41794, 41797, 5020, 5021]) { assert(def.some((x) => x.port === p && x.transport === 'tcp'), `default ${p}`); assert(common.has(p), `common ${p}`); }
   for (const [p, s] of [[3671, 'knx'], [20002, 'kasa'], [56700, 'lifx'], [38899, 'wiz'], [9522, 'sma'], [8899, 'goodwe']]) { assert(def.some((x) => x.port === p && x.transport === 'udp' && x.service === s), s); assert(COMMON_UDP.includes(p)); }
   for (const [name, m] of Object.entries(modules.REGISTRY).filter(([, x]) => x.home)) {
     assert.equal(typeof modules.load(name).detect, 'function'); assert.equal(typeof modules.load(name).analyze, 'function');

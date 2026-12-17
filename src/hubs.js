@@ -6,8 +6,11 @@
 //
 // An open hub is critical: it hands the home, and often its host, to anyone. (It may not rate
 // better than one whose password crosses the network readable, which is critical as well.)
-// A single open device is medium.
+// A single open device is medium, but critical when it opens a garage door or gate. Garage door
+// openers, TVs and appliances are in devices.js, in the same form.
 // `login: true`: it has a login page of its own, which over plain HTTP sends the password readable.
+
+const { DEVICES, DEVICE_PORTS, DEVICE_PAGES, doorOf, doorFinding, namesIn } = require('./devices');
 
 const json = (r) => { try { const j = JSON.parse(r.body); return j && typeof j === 'object' ? j : {}; } catch { return {}; } };
 const text = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).replace(/[^\x20-\x7e]/g, '').slice(0, 60) : '');
@@ -124,13 +127,18 @@ const HUBS = {
     detail: 'Anyone who can reach the device can switch it, change its settings and replace its firmware. Set a password in its web interface.',
     async check(get) {
       const j = json(await get('/shelly')); const auth = j.auth_en ?? j.auth;
-      return j.mac && typeof auth === 'boolean' ? { version: text(j.model || j.type), open: !auth } : null;
+      if (!j.mac || typeof auth !== 'boolean') return null;
+      // what it switches, by the names in its settings, which an open one shows to anyone
+      const door = auth ? null : doorOf([j.name, ...namesIn(await get(j.gen >= 2 ? '/rpc/Shelly.GetConfig' : '/settings'))]);
+      return { version: text(j.model || j.type), open: !auth, finding: door && doorFinding('Shelly', door, 'Set a password in its web interface now.') };
     } },
   tasmota: { label: 'Tasmota', title: 'Tasmota device without a password', severity: 'medium',
     detail: 'Anyone who can reach the device can switch it, change its settings, read its MQTT login from a backup and replace its firmware. Set a password (WebPassword).',
     async check(get) { // no command: answered by a hint to give one, or by a request for the login
       const r = await get('/cm'); const ok = 'WARNING' in json(r);
-      return !ok ? null : { version: text((header(r, 'server').match(/^Tasmota\/(\S+)/) || [])[1]), open: r.status === 200 ? true : r.status === 401 ? false : null };
+      if (!ok) return null;
+      const door = r.status === 200 ? doorOf(namesIn(await get('/cm?cmnd=Status'))) : null; // "Status" only shows the state, with the names
+      return { version: text((header(r, 'server').match(/^Tasmota\/(\S+)/) || [])[1]), open: r.status === 200 ? true : r.status === 401 ? false : null, finding: door && doorFinding('Tasmota', door, 'Set a password (WebPassword) now.') };
     } },
   wled: { label: 'WLED', title: 'WLED takes commands from anyone', severity: 'medium',
     detail: 'WLED has no login for its controls: anyone who can reach it can switch the lights. Set a settings PIN, which protects the configuration and updates, and keep it on a network of its own.',
@@ -149,6 +157,8 @@ const PAGES = [['homeassistant', /<title>\s*Home Assistant/i], ['hubitat', /hubi
   ['homebridge', /<title>\s*Homebridge/i], ['zigbee2mqtt', /<title>\s*Zigbee2MQTT/i], ['zwavejsui', /<title>\s*Z-?Wave ?JS UI/i], ['esphomedashboard', /<title>[^<]*ESPHome/i], ['go2rtc', /<title>\s*go2rtc/i],
   ['frigate', /<title>\s*Frigate/i], ['wled', /<title>\s*WLED/i], ['hue', /<title>[^<]*(hue personal wireless|philips hue|phoscon)/i], ['shelly', /\bshelly/i]];
 const SERVERS = [['tasmota', /^Tasmota\//i], ['shelly', /^Shelly/i]];
+
+Object.assign(HUBS, DEVICES); Object.assign(HUB_PORTS, DEVICE_PORTS); PAGES.push(...DEVICE_PAGES);
 
 /** Which of them a page could be, by its content and Server header; null for other pages. */
 function hubOfPage({ server, body }) {

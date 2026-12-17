@@ -49,9 +49,12 @@ const DEFAULT_CONFIG = {
     // Media: Seerr (5055), Radarr (7878), Lidarr (8686), Sonarr (8989), Prowlarr (9696), Plex (32400), HEOS (1255), Google Cast (8009), Android TV remote
     // control (6466, 6467), Amazon Echo (55442). Printers: IPP (631), Bambu Lab 3D printers (3002, 6000). Kiosks and web terminals: Fully Kiosk (2323),
     // GoTTY (8222). Puppet Enterprise (4431, 8142, 8143, 8170). SOCKS proxies (1080).
-    + '5055, 7878, 8686, 8989, 9696, 32400, 1255, 8009, 6466, 6467, 55442, 631, 3002, 6000, 2323, 8222, 4431, 8142, 8143, 8170, 1080',
+    + '5055, 7878, 8686, 8989, 9696, 32400, 1255, 8009, 6466, 6467, 55442, 631, 3002, 6000, 2323, 8222, 4431, 8142, 8143, 8170, 1080, '
+    // TVs: Android debugging (5555), Roku (8060), Philips (1925, 1926), Vizio (7345), Sony (20060), Hisense (36669), Panasonic (55000); Samsung and LG are on
+    // 8001, 8002, 3000 and 3001, listed above. Appliances: Smarter (2081), JURA (51515), Midea (6444), WeMo (49153). Garage door openers are on 80 and 443.
+    + '5555, 8060, 1925, 1926, 7345, 20060, 36669, 55000, 2081, 51515, 6444, 49153',
   // UDP endpoints: a port counts as open only when the protocol answers
-  udpPorts: '500/ike, 4500/ike, 623/ipmi, 664/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls, 1434/sqlbrowser, 5060/sip, 1701/l2tp, 3671/knx, 20002/kasa, 56700/lifx, 38899/wiz, 9522/sma, 8899/goodwe',
+  udpPorts: '500/ike, 4500/ike, 623/ipmi, 664/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls, 1434/sqlbrowser, 5060/sip, 1701/l2tp, 3671/knx, 20002/kasa, 56700/lifx, 38899/wiz, 9522/sma, 8899/goodwe, 51515/jura, 54321/miio, 6445/midea, 7000/gree',
   modules: { smb: true, mssql: true, kerberos: true, vnc: true, pptp: true, openvpn: true, ipmi: true, snmp: true, dtls: true, quic: true, wireguard: true, sqlbrowser: true, sip: true, l2tp: true },
   checkIndustrial: false,       // Modbus (also of solar inverters, and over TLS), Siemens S7, OPC UA and BACnet, and their ports: off, as old controllers can fault on any scan
   checkPlaintext: true,         // flag services reachable without encryption (telnet, FTP/IMAP/... without STARTTLS)

@@ -1,6 +1,6 @@
 'use strict';
-// What a WebSocket server says first, over ws:// or wss://. Only listens: nothing is sent after
-// the upgrade. For servers that greet their clients (hubs.js); VNC over WebSocket has its own code.
+// What a WebSocket server says first, over ws:// or wss://. Only listens, unless it is given one
+// message to send after the upgrade. For servers that greet their clients (hubs.js); VNC over WebSocket has its own code.
 const crypto = require('crypto');
 const net = require('net');
 const tls = require('tls');
@@ -34,11 +34,17 @@ function readFrames(b) {
   return { text, close: null };
 }
 
+/** A short text message (up to 125 bytes), masked as clients must. */
+function textFrame(s) {
+  const t = Buffer.from(s); const mask = crypto.randomBytes(4);
+  return Buffer.concat([Buffer.from([0x81, 0x80 | t.length]), mask, t.map((x, i) => x ^ mask[i & 3])]);
+}
+
 /**
  * Connects to ws(s)://target/path and collects what comes until enough(text), the close or the
- * timeout. Resolves to { text, close }, { status } when the server refused the upgrade, or null.
+ * timeout. `say`: a text to send first, for servers that wait for one. Resolves to { text, close }, { status } when the server refused the upgrade, or null.
  */
-async function greeting(target, path, isTLS, enough) {
+async function greeting(target, path, isTLS, enough, say = null) {
   let io;
   try {
     const sock = isTLS ? await secure(target) : await connect(target.ip || target.host, target.port, target.connectTimeout || 5000, target.connectRetries ?? 0, target.stats);
@@ -47,9 +53,11 @@ async function greeting(target, path, isTLS, enough) {
     io.write(`GET ${path} HTTP/1.1\r\nHost: ${hostHeader(target)}\r\nUser-Agent: encryption-scanner\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`);
     const split = (b) => { const i = b.indexOf('\r\n\r\n'); return i < 0 ? null : { head: b.toString('latin1', 0, i), rest: b.subarray(i + 4) }; };
     const upgraded = (head) => /^HTTP\/1\.1 101\b/.test(head) && (head.match(/\r\nsec-websocket-accept:\s*(\S+)/i) || [])[1] === crypto.createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    let said = !say;
     const r = await io.read((b) => {
       const s = split(b); if (!s) return b.length > 16384;
       if (!upgraded(s.head) || b.length > MAX) return true;
+      if (!said) { said = true; io.write(textFrame(say)); }
       const f = readFrames(s.rest); return f.close != null || (!!f.text && enough(f.text));
     }, Math.min(target.readTimeout || 6000, 5000));
     const s = split(r.data); if (!s) return null;
