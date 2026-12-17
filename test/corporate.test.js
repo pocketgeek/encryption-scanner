@@ -28,7 +28,7 @@ t('tables: every service has a probe and a finding; default and common ports con
   const def = defaultPortList(DEFAULT_CONFIG); const common = new Set(parsePorts(COMMON_TCP).map((p) => p.port));
   for (const p of wanted) { assert(def.some((x) => x.port === p && x.transport === 'tcp'), `default ${p}`); assert(common.has(p), `common ${p}`); }
   for (const [p, s] of [[1434, 'sqlbrowser'], [5060, 'sip'], [1701, 'l2tp']]) assert(def.some((x) => x.port === p && x.transport === 'udp' && x.service === s), s);
-  for (const p of [9100, 102, 502, 4840]) assert(!def.some((x) => x.port === p), `${p} is not a default port`);
+  for (const p of [9100, 102, 502, 802, 4840]) assert(!def.some((x) => x.port === p), `${p} is not a default port`);
   for (const p of [8501, 30010, 5065, 9094]) assert(DEFAULT_SERVICES[p], String(p));
 });
 
@@ -288,14 +288,58 @@ t('Modbus, S7, BACnet and OPC UA answer their own requests only', async () => {
   const good = await analyse(await ua([ep(3, 'Basic256Sha256', [1])]), 'opcua', on); assert.equal(good.grade, 'A'); assert.deepEqual(titles(good), []);
 });
 
+// Modbus Security: a TLS server that answers Modbus requests with `pdu` (null: not at all)
+const mbaps = (pdu, options) => new Promise((resolve) => {
+  const s = tls.createServer({ ...pair, ...options }, (c) => {
+    c.on('error', () => {}); c.on('data', (d) => { s.requests.push(d); if (pdu) c.write(cat(d.subarray(0, 4), u16(1 + pdu.length), d.subarray(6, 7), pdu)); });
+  });
+  s.requests = []; s.on('tlsClientError', () => {}); closers.push(() => s.close()); s.listen(0, L, () => resolve(s));
+});
+const IDENT = cat(Buffer.from([0x2b, 0x0e, 1, 1, 0, 0, 2, 0, 4]), 'ACME', Buffer.from([1, 5]), 'RTU-7');
+tTLS('Modbus Security: client certificate required, not enforced, not asked for; another TLS service', async () => {
+  for (const version of ['TLSv1.2', 'TLSv1.3']) {
+    const strict = await mbaps(IDENT, { requestCert: true, rejectUnauthorized: true, minVersion: version, maxVersion: version, ca: pair.cert });
+    const r = await analyse(strict, 'modbus-tls', on); assert.equal(r.service, 'modbus-tls', version); assert.equal(r.tls, true); assert.equal(r.encrypted, true); assert.equal(r.proto.details.clientCertificate, 'required', version);
+    assert.deepEqual(r.protocolList, [version.replace('v', '')], 'Modbus itself was not seen'); assert.match(r.proto.details.modbus, /not confirmed/); assert.deepEqual(r.proto.findings, []); assert.notEqual(r.grade, 'F'); assert(r.cert, 'certificate read');
+    assert.equal(strict.requests.length, 0, 'no request got in');
+
+    const open = await mbaps(IDENT, { minVersion: version, maxVersion: version });
+    const o = await analyse(open, 'modbus-tls', on); assert.equal(o.grade, 'F', version); has(o, /critical: Modbus Security answers without a client certificate/); assert.deepEqual(o.proto.details, { clientCertificate: 'not requested', vendor: 'ACME', product: 'RTU-7' });
+    assert.deepEqual(o.protocolList, ['Modbus Security', version.replace('v', '')]); assert.equal(open.requests.length, 1); assert.equal(open.requests[0].subarray(7).toString('hex'), '2b0e0100', 'only the identification is read');
+  }
+  // asks for a certificate and lets clients in without one; the role rules answer with exception 1
+  const lax = await analyse(await mbaps(Buffer.from([0xab, 1]), { requestCert: true, rejectUnauthorized: false }), 'modbus-tls', on);
+  assert.equal(lax.grade, 'C'); has(lax, /high: Modbus Security lets clients in without a certificate/); hasNot(lax, /critical/); assert.equal(lax.proto.details.clientCertificate, 'requested, not required');
+  // TLS, but nothing of Modbus: an ordinary TLS port, with the TLS analysis
+  const other = await mbaps(null, {}); const x = await analyse(other, 'modbus-tls', on);
+  assert.equal(x.service, 'tls'); assert.equal(x.proto, undefined); assert.equal(x.tls, true); assert.match(x.note, /probably not Modbus Security/); assert(x.grade && x.grade !== 'F');
+  // the option "TLS analysis inside SQL Server ..." is about other protocols
+  assert.equal((await analyse(await mbaps(IDENT, {}), 'modbus-tls', { ...on, tlsThroughWrappers: false })).tls, true);
+  // no TLS at all; and the option off
+  const plain = await serve(() => false); const p = await analyse(plain, 'modbus-tls', on); assert.equal(p.service, 'unknown'); assert.equal(p.grade, null); assert.match(p.error, /no TLS answer/); assert(plain.received.every((d) => d[0] === 0x16), 'nothing but a TLS hello');
+  const off = await mbaps(IDENT, {}); const h = await analyse(off, 'modbus-tls'); assert.equal(h.notProbed, true); assert.equal(off.requests.length, 0);
+});
+
+t('Probe tab: an industrial port gets its own protocol and no TLS hello', async () => {
+  const probe = async (srv, name) => { // the real ports need root: a free one takes their place
+    const { port } = srv.address(); modules.TCP_PORTS[port] = name;
+    try { const p = new Probe('p', { host: L, tcp: String(port), udp: 'none', timeoutMs: 300 }, on); await p.run(); return p.state.tcp.open[0]; } finally { delete modules.TCP_PORTS[port]; }
+  };
+  const plc = await serve((s, d) => (d[7] === 0x2b ? void s.write(cat(d.subarray(0, 4), u16(3), d.subarray(6, 7), Buffer.from([0xab, 1]))) : false));
+  const e = await probe(plc, 'modbus'); assert.equal(e.service, 'modbus'); assert.equal(e.detail, 'Modbus responded'); assert(!e.guess); assert.equal(plc.received.length, 1); assert.equal(plc.received[0][7], 0x2b);
+  const mute = await serve(() => false); const m = await probe(mute, 'modbus'); assert.equal(m.service, 'modbus'); assert.equal(m.guess, true, 'named by its port only');
+  assert(mute.received.length && mute.received.every((d) => d.length === 11 && d[7] === 0x2b), 'nothing but Modbus requests');
+  if (pair) { const s = await probe(await mbaps(IDENT, {}), 'modbus-tls'); assert.equal(s.service, 'modbus-tls'); assert.equal(s.tls, true); assert(!s.guess); }
+});
+
 t('guard: nothing is sent to printers, nor to industrial ports while the option is off', async () => {
   for (const p of [9100, 9107]) { assert.match(holdBack('tcp', p, null, on), /printers/); assert.equal(holdBack('tcp', p, 'http', cfg), null); }
   assert.equal(holdBack('tcp', 9108, null, cfg), null); assert.equal(holdBack('udp', 9100, null, cfg), null);
-  for (const p of [102, 502, 789, 1911, 2404, 4840, 9600, 20000, 44818, 47808]) { assert(holdBack('tcp', p, null, cfg), String(p)); assert.equal(holdBack('tcp', p, 'https', cfg), null); }
-  for (const p of [102, 502, 4840]) assert.equal(holdBack('tcp', p, null, on), null); assert(holdBack('tcp', 20000, null, on), 'no check for DNP3: left alone'); assert.equal(holdBack('udp', 47808, null, on), null);
-  for (const s of ['modbus', 's7', 'opcua', 'bacnet']) { assert(holdBack('tcp', 12345, s, cfg)); assert.equal(modules.isEnabled(s, cfg), false); assert.equal(modules.isEnabled(s, on), true); }
+  for (const p of [102, 502, 789, 802, 1911, 2404, 4840, 9600, 20000, 44818, 47808]) { assert(holdBack('tcp', p, null, cfg), String(p)); assert.equal(holdBack('tcp', p, 'https', cfg), null); }
+  for (const p of [102, 502, 802, 4840]) assert.equal(holdBack('tcp', p, null, on), null); assert(holdBack('tcp', 20000, null, on), 'no check for DNP3: left alone'); assert.equal(holdBack('udp', 47808, null, on), null);
+  for (const s of ['modbus', 'modbus-tls', 's7', 'opcua', 'bacnet']) { assert(holdBack('tcp', 12345, s, cfg)); assert.equal(modules.isEnabled(s, cfg), false); assert.equal(modules.isEnabled(s, on), true); }
   assert.equal(DEFAULT_CONFIG.checkIndustrial, false);
-  const extra = defaultPortList(on).length - defaultPortList(cfg).length; assert.equal(extra, 4); assert.equal(defaultPortList({ ...on, ports: '502', udpPorts: '' }).filter((p) => p.port === 502).length, 1);
+  const extra = defaultPortList(on).length - defaultPortList(cfg).length; assert.equal(extra, 5); assert.equal(defaultPortList({ ...on, ports: '502', udpPorts: '' }).filter((p) => p.port === 502).length, 1);
 
   // for real: ports 9100 and 20000 on this machine, through a scan and through the Probe tab
   const listen = (port) => new Promise((resolve) => { const got = []; const s = net.createServer((c) => { c.on('error', () => {}); c.on('data', (d) => got.push(d)); }); s.on('error', () => resolve(null)); s.listen(port, L, () => { closers.push(() => s.close()); resolve(got); }); });

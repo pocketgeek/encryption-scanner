@@ -22,7 +22,7 @@ const webchecks = require('./webchecks');
 // Curated well-known TCP ports (services worth knowing about on a typical network).
 const COMMON_TCP = '1,7,9,13,17,19,20-23,25,26,37,42,43,49,53,69,70,79-90,99,100,102,106,109-111,113,119,123,135,137-139,143,144,161,179,199,'
   + '264,389,402,407,427,443-445,464,465,497,500,502,512-515,520,523,524,541,543,544,548,554,563,587,593,623,631,636,646,666,749,750,771,789,'
-  + '808,830,853,873,880,888,898,900-903,989-995,999,1000,1010,1022,1025-1030,1080,1099,1194,1211,1311,1337,1352,1400,1433,1434,1443,1494,1500,'
+  + '802,808,830,853,873,880,888,898,900-903,989-995,999,1000,1010,1022,1025-1030,1080,1099,1194,1211,1311,1337,1352,1400,1433,1434,1443,1494,1500,'
   + '1521,1583,1604,1688,1701,1723,1755,1801,1812,1883,1900,1911,1944,2000,2001,2002,2049,2082,2083,2086,2087,2095,2096,2100,2121,2181,2222,'
   + '2323,2375,2376,2379,2380,2401,2525,2598,2967,3000,3001,3128,3260,3268,3269,3283,3299,3306,3310,3333,3389,3390,3478,3632,3689,3690,3702,'
   + '4000,4040,4045,4064,4369,4433,4443,4444,4445,4460,4500,4567,4664,4730,4786,4840,4848,4899,5000,5001,5004,5005,5009,5060,5061,5222,5223,'
@@ -235,7 +235,13 @@ class Probe extends EventEmitter {
             const answer = await PLAIN_PROBES[first]({ ...t, connectRetries: 1 }).catch(() => null);
             if (answer) { e.service = first; e.detail = answer.banner; this.update(); return; }
           }
-          const home = modules.TCP_PORTS[e.port]; // smart home devices: the same
+          const home = modules.TCP_PORTS[e.port];
+          if (modules.REGISTRY[home]?.industrial) { // nothing but its own protocol, and no TLS hello to a controller that does not know it
+            e.service = home;
+            if (await modules.load(home).detect({ ...t, connectRetries: 1, transport: 'tcp' }).catch(() => false)) { e.detail = `${modules.labelOf(home)} responded`; e.tls = !!modules.REGISTRY[home].overTLS; } else e.guess = true;
+            this.update(); return;
+          }
+          // smart home devices: asked before a TLS hello is sent, too
           if (modules.REGISTRY[home]?.home && modules.isEnabled(home, this.cfg) && await modules.load(home).detect({ ...t, connectRetries: 1, transport: 'tcp' }).catch(() => false)) {
             e.service = home; e.detail = `${modules.labelOf(home)} responded`; this.update(); return;
           }
@@ -310,7 +316,7 @@ class Probe extends EventEmitter {
     };
     // The port's well-known protocol first (fewest odd packets to the server), then HTTP, then the rest
     const order = ['smb', 'mssql', 'pptp', 'kerberos', 'openvpn'];
-    if (modules.TCP_PORTS[t.port] && !modules.REGISTRY[modules.TCP_PORTS[t.port]].home && !order.includes(modules.TCP_PORTS[t.port]) && modules.isEnabled(modules.TCP_PORTS[t.port], this.cfg)) order.unshift(modules.TCP_PORTS[t.port]); // SIP, and the industrial protocols while they are on
+    if (modules.TCP_PORTS[t.port] && !modules.REGISTRY[modules.TCP_PORTS[t.port]].home && !order.includes(modules.TCP_PORTS[t.port]) && modules.isEnabled(modules.TCP_PORTS[t.port], this.cfg)) order.unshift(modules.TCP_PORTS[t.port]); // SIP
     // A storage, management or camera protocol on its own port (NFS, iSCSI, AFP, RTSP ...): ask it first
     const ask = async (service) => {
       if (!PLAIN_PROBES[service]) return null;
@@ -319,7 +325,6 @@ class Probe extends EventEmitter {
     };
     const own = await ask(PORT_SERVICE[t.port]); if (own) return own;
     const known = modules.REGISTRY[modules.TCP_PORTS[t.port]]?.home ? undefined : modules.TCP_PORTS[t.port]; // those have been asked already, and share their ports
-    if (modules.REGISTRY[known]?.industrial) order.length = 1; // nothing but its own protocol
     if (known) order.sort((a, b) => (b === known) - (a === known));
     if (!known) { const r = await tryHTTP() || await ask(SECOND_SERVICE[t.port]); if (r) return r; }
     for (const name of order) {
@@ -328,7 +333,6 @@ class Probe extends EventEmitter {
       if (!mod || typeof mod.detect !== 'function') continue;
       if (await mod.detect({ ...t, transport: 'tcp' }).catch(() => false)) return { service: name, detail: `${modules.labelOf(name)} responded` };
     }
-    if (modules.REGISTRY[known]?.industrial) return null;
     if (await isRDP(t).catch(() => false)) return { service: 'rdp', detail: 'RDP (X.224) responded' };
     return known ? tryHTTP() : null;
   }

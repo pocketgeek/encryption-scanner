@@ -39,7 +39,7 @@ const DEFAULT_CONFIG = {
   // UDP endpoints: a port counts as open only when the protocol answers
   udpPorts: '500/ike, 4500/ike, 623/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls, 1434/sqlbrowser, 5060/sip, 1701/l2tp, 3671/knx, 20002/kasa, 56700/lifx, 38899/wiz',
   modules: { smb: true, mssql: true, kerberos: true, vnc: true, pptp: true, openvpn: true, ipmi: true, snmp: true, dtls: true, quic: true, wireguard: true, sqlbrowser: true, sip: true, l2tp: true },
-  checkIndustrial: false,       // Modbus, Siemens S7, OPC UA and BACnet, and their ports: off, as old controllers can fault on any scan
+  checkIndustrial: false,       // Modbus (also over TLS), Siemens S7, OPC UA and BACnet, and their ports: off, as old controllers can fault on any scan
   checkPlaintext: true,         // flag services reachable without encryption (telnet, FTP/IMAP/... without STARTTLS)
   checkHTTP: true,              // HTTP->HTTPS redirect, HSTS
   checkAdminAPIs: true,         // admin APIs that answer without a login (Docker, kubelet, etcd, Elasticsearch, Consul), WinRM logins, AD CS web enrolment

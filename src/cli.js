@@ -19,7 +19,7 @@ async function main() {
   else if (!net.isIPv6(target) && target.includes(':')) { [target, port] = [target.split(':')[0], Number(target.split(':')[1])]; }
   const isName = !net.isIP(target);
   const cfg = { ...store.DEFAULT_CONFIG };
-  if (args.includes('--industrial')) cfg.checkIndustrial = true; // Modbus, Siemens S7, OPC UA, BACnet
+  if (args.includes('--industrial')) cfg.checkIndustrial = true; // Modbus, Modbus Security, Siemens S7, OPC UA, BACnet
   if (args.includes('--quick')) { cfg.enumerateCiphers = false; cfg.serverPreference = false; cfg.enumerateGroups = false; }
   const dns = await resolveFresh(target, cfg);
   if (!dns.addresses.length) { console.error(`DNS: ${target} did not resolve (${dns.error})`); process.exit(1); }

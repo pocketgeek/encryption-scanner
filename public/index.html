@@ -203,7 +203,7 @@
             <label class="inline"><input type="checkbox" name="m:sip"> SIP (5060, TCP and UDP)</label>
             <label class="inline"><input type="checkbox" name="m:l2tp"> L2TP without IPsec (1701/udp)</label>
           </div>
-          <label class="inline"><input type="checkbox" name="checkIndustrial"> Industrial and building control: Modbus (502), Siemens S7 (102), OPC UA (4840), BACnet (47808/udp)</label>
+          <label class="inline"><input type="checkbox" name="checkIndustrial"> Industrial and building control: Modbus (502, and 802 over TLS), Siemens S7 (102), OPC UA (4840), BACnet (47808/udp)</label>
           <p class="hint">Off by default: old controllers can fault on any scan, so ask whoever runs them first. While this is on, these ports are scanned on every target without a port list of its own, and each gets only its own protocol's read-only requests. While it is off, nothing is sent to them, even if they are listed.</p>
           <label>Kerberos realm <span class="hint">blank = derived from the host name</span><input name="kerberosRealm" type="text" placeholder="CORP.EXAMPLE.COM"></label>
           <label>SNMP communities to test <span class="hint">comma-separated, e.g. public, private, mycommunity. Each is tried with SNMPv1 and v2c, which send it unencrypted; one that works is reported as cleartext SNMP. A random community is always tried too. Blank = only that</span><input name="snmpCommunities" type="text" placeholder="public, private"></label>

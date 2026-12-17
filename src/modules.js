@@ -4,7 +4,9 @@
 //   analyze(target, opts) -> { service, encrypted, protocolList, details, findings, tls?, error?, inconclusive? }
 //     (inconclusive: why the protocol answered but its security could not be seen; such a result gets no grade, or '?' when it is encrypted)
 // and optionally wrap(sock, target) so the TLS engine can run through the protocol
-// (SQL Server TDS, VNC VeNCrypt, OpenVPN control channel).
+// (SQL Server TDS, VNC VeNCrypt, OpenVPN control channel). A protocol that starts with TLS right
+// away has overTLS in the registry instead, and analyze() sets otherTLS (why) when the port speaks
+// TLS but not that protocol.
 // Modules are loaded lazily; a missing module is reported, never fatal.
 
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
@@ -26,6 +28,7 @@ const REGISTRY = {
   l2tp:      { path: './l2tp/l2tp', label: 'L2TP', udp: [1701] },
   // Industrial and building control: only with the option checkIndustrial, which is off by default (see guard.js)
   modbus:    { path: './industrial/modbus', label: 'Modbus', tcp: [502], industrial: true },
+  'modbus-tls': { path: './industrial/modbustls', label: 'Modbus Security', tcp: [802], industrial: true, overTLS: true },
   s7:        { path: './industrial/s7', label: 'Siemens S7', tcp: [102], industrial: true },
   opcua:     { path: './industrial/opcua', label: 'OPC UA', tcp: [4840], industrial: true },
   bacnet:    { path: './industrial/bacnet', label: 'BACnet', udp: [47808], industrial: true },

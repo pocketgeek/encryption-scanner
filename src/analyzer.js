@@ -348,8 +348,10 @@ class EndpointAnalyzer {
     try { r = await mod.analyze({ ...this.t, transport: 'tcp' }, modules.moduleOpts(this.cfg, { signal: this.signal })); }
     catch (e) { r = { error: e.message, findings: [], protocolList: [] }; }
     this.probes += r.probes || 4;
+    if (r.otherTLS) { this.t.service = 'tls'; res.note = r.otherTLS; return true; } // not this protocol after all: analysed like any TLS port
     res.proto = { name, label, encrypted: r.encrypted ?? null, protocolList: r.protocolList || [], details: r.details || {}, findings: r.findings || [], tls: !!r.tls, error: r.error || null, ...(r.inconclusive && { inconclusive: r.inconclusive }) };
     if (r.error && !res.proto.protocolList.length) res.error = r.error;
+    if (r.tls && modules.REGISTRY[name].overTLS) { this.t.service = null; return true; } // TLS from the first byte: no preamble
     if (r.tls && typeof mod.wrap === 'function' && this.cfg.tlsThroughWrappers !== false) {
       if (name === 'mssql' && r.details?.strict) this.t.tdsStrict = true; // TDS 8.0: TLS first, no PRELOGIN
       this.t.wrap = mod.wrap;

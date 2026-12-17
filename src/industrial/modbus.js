@@ -1,10 +1,19 @@
 'use strict';
 // Modbus TCP (502): asks for the device identification (function 43/14), which only reads. Any
 // Modbus answer, also "function not supported", confirms the protocol. Nothing is written.
+// Modbus inside TLS (802) is in modbustls.js, and sends the same request.
 const crypto = require('crypto');
 const { exchange } = require('../exchange');
 
 const OBJECTS = { 0: 'vendor', 1: 'product', 2: 'revision', 3: 'vendorUrl', 4: 'productName', 5: 'modelName', 6: 'application' };
+const UNITS = [0xff, 1]; // the device itself; some answer only as unit 1
+
+/** The request for the device identification: { id, data }. */
+function request(unit) {
+  const id = crypto.randomInt(1, 65536);
+  return { id, data: Buffer.from([id >> 8, id & 0xff, 0, 0, 0, 5, unit, 0x2b, 0x0e, 1, 0]) };
+}
+const whole = (b) => b.length >= 6 && b.length >= 6 + b.readUInt16BE(4);
 
 function parse(d, id) {
   if (d.length < 9 || d.readUInt16BE(0) !== id || d.readUInt16BE(2) !== 0 || d.length < 6 + d.readUInt16BE(4)) return null;
@@ -15,10 +24,13 @@ function parse(d, id) {
   return out;
 }
 
+/** The device in words, to start a finding with; empty when it gave no vendor. */
+const deviceName = (r) => (r.vendor ? `${[r.vendor, r.product || r.productName, r.revision].filter(Boolean).join(' ')} answered. ` : '');
+
 async function ask(target) {
-  for (const unit of [0xff, 1]) { // the device itself; some answer only as unit 1
-    const id = crypto.randomInt(1, 65536);
-    const r = parse(await exchange(target, Buffer.from([id >> 8, id & 0xff, 0, 0, 0, 5, unit, 0x2b, 0x0e, 1, 0]), (b) => b.length >= 6 && b.length >= 6 + b.readUInt16BE(4), 2500), id);
+  for (const unit of UNITS) {
+    const q = request(unit);
+    const r = parse(await exchange(target, q.data, whole, 2500), q.id);
     if (r) return r;
   }
   return null;
@@ -33,8 +45,8 @@ async function analyze(target) {
   res.protocolList = ['Modbus TCP'];
   res.details = r.exception !== undefined ? { identification: 'not offered' } : r;
   res.findings.push({ severity: 'critical', category: 'plaintext', title: 'Modbus reachable',
-    detail: `${[r.vendor, r.product || r.productName, r.revision].filter(Boolean).join(' ')}${r.vendor ? ' answered. ' : ''}Modbus has neither encryption nor a login: anyone who can reach the port can read the device's values and usually change them, and with them the process it controls. Keep it on a separate network behind a firewall that admits only the controllers.` });
+    detail: `${deviceName(r)}Modbus has neither encryption nor a login: anyone who can reach the port can read the device's values and usually change them, and with them the process it controls. Keep it on a separate network behind a firewall that admits only the controllers.` });
   return res;
 }
 
-module.exports = { detect, analyze, parse };
+module.exports = { UNITS, request, whole, parse, deviceName, detect, analyze };
