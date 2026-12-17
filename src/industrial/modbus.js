@@ -1,5 +1,5 @@
 'use strict';
-// Modbus TCP (502): asks for the device identification (function 43/14), which only reads. Any
+// Modbus TCP (502; solar inverters also 1502 and 6607): asks for the device identification (function 43/14), which only reads. Any
 // Modbus answer, also "function not supported", confirms the protocol. Nothing is written.
 // Modbus inside TLS (802) is in modbustls.js, and sends the same request.
 const crypto = require('crypto');
@@ -7,6 +7,7 @@ const { exchange } = require('../exchange');
 
 const OBJECTS = { 0: 'vendor', 1: 'product', 2: 'revision', 3: 'vendorUrl', 4: 'productName', 5: 'modelName', 6: 'application' };
 const UNITS = [0xff, 1]; // the device itself; some answer only as unit 1
+const MORE_UNITS = { 1502: [71], 6607: [0] }; // the units of Kostal's and Huawei's inverters, asked when the others stay silent
 
 /** The request for the device identification: { id, data }. */
 function request(unit) {
@@ -28,7 +29,7 @@ function parse(d, id) {
 const deviceName = (r) => (r.vendor ? `${[r.vendor, r.product || r.productName, r.revision].filter(Boolean).join(' ')} answered. ` : '');
 
 async function ask(target) {
-  for (const unit of UNITS) {
+  for (const unit of [...UNITS, ...(MORE_UNITS[target.port] || [])]) {
     const q = request(unit);
     const r = parse(await exchange(target, q.data, whole, 2500), q.id);
     if (r) return r;

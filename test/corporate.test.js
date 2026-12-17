@@ -28,7 +28,7 @@ t('tables: every service has a probe and a finding; default and common ports con
   const def = defaultPortList(DEFAULT_CONFIG); const common = new Set(parsePorts(COMMON_TCP).map((p) => p.port));
   for (const p of wanted) { assert(def.some((x) => x.port === p && x.transport === 'tcp'), `default ${p}`); assert(common.has(p), `common ${p}`); }
   for (const [p, s] of [[1434, 'sqlbrowser'], [5060, 'sip'], [1701, 'l2tp']]) assert(def.some((x) => x.port === p && x.transport === 'udp' && x.service === s), s);
-  for (const p of [9100, 102, 502, 802, 4840]) assert(!def.some((x) => x.port === p), `${p} is not a default port`);
+  for (const p of [9100, 102, 502, 802, 1502, 4840, 6607]) assert(!def.some((x) => x.port === p), `${p} is not a default port`);
   for (const p of [8501, 30010, 5065, 9094]) assert(DEFAULT_SERVICES[p], String(p));
 });
 
@@ -332,14 +332,42 @@ t('Probe tab: an industrial port gets its own protocol and no TLS hello', async 
   if (pair) { const s = await probe(await mbaps(IDENT, {}), 'modbus-tls'); assert.equal(s.service, 'modbus-tls'); assert.equal(s.tls, true); assert(!s.guess); }
 });
 
+t('solar and battery systems, management controllers and less common web ports are in the port lists', () => {
+  const tcp = (c) => new Set(defaultPortList(c).filter((p) => p.transport === 'tcp').map((p) => p.port)); const def = tcp(DEFAULT_CONFIG); const common = new Set(parsePorts(COMMON_TCP).map((p) => p.port));
+  const wanted = { solar: [5033, 7070, 7979, 8050, 8082, 8084, 8085, 8484, 8899, 10081], bmc: [623, 664, 2068, 3520, 3900, 5120, 5123, 5900, 5901, 7578, 7582, 16992, 16993, 17988, 17990], web: [82, 444, 1311, 3128, 4444, 7443, 8008, 8088, 8444, 8888, 9090, 10000, 18443] };
+  for (const [k, list] of Object.entries(wanted)) for (const p of list) { assert(def.has(p), `${k}: ${p} is a default port`); assert(common.has(p), `${k}: ${p} is a common port`); }
+  for (const p of tcp(on)) assert(common.has(p), `${p}: every default port is a common port of the Probe tab`);
+  assert(defaultPortList(DEFAULT_CONFIG).some((p) => p.port === 664 && p.transport === 'udp' && p.service === 'ipmi')); assert.equal(modules.UDP_PORTS[664], 'ipmi');
+  for (const p of [444, 8444, 9090, 10000]) assert.equal(DEFAULT_SERVICES[p], 'https', String(p)); assert.equal(DEFAULT_SERVICES[2087], 'https');
+  for (const p of [5033, 10081, 17990, 7578]) assert(plain.PORT_USE[p] && !DEFAULT_SERVICES[p], `${p}: described, not named`);
+});
+
+t('port 1502: Modbus of inverters only with the option on, TriStation on UDP never', async () => {
+  const pdu = (d, x) => cat(d.subarray(0, 4), u16(1 + x.length), d.subarray(6, 7), x);
+  const got = []; const s = net.createServer((c) => { c.on('error', () => {}); c.on('data', (d) => { got.push(d); if (d[6] === 71 && d[7] === 0x2b) c.write(pdu(d, Buffer.from([0xab, 1]))); }); }); // answers as unit 71 only, like Kostal's
+  if (await new Promise((resolve) => { s.once('error', () => resolve(false)); s.listen(1502, L, () => resolve(true)); })) {
+    closers.push(() => s.close());
+    const off = await new EndpointAnalyzer(target(1502), cfg).run(); assert.equal(off.notProbed, true); assert.match(off.note, /Modbus of solar inverters/); assert.equal(got.length, 0);
+    const r = await new EndpointAnalyzer(target(1502), on).run(); assert.equal(r.service, 'modbus'); assert.equal(r.grade, 'F'); assert.deepEqual(got.map((d) => d[6]), [255, 1, 71]);
+    const p = new Probe('p', { host: L, tcp: '1502', udp: 'none', timeoutMs: 300 }, on); await p.run(); assert.equal(p.state.tcp.open[0].service, 'modbus'); assert(got.every((d) => d.length === 11 && d[7] === 0x2b), 'nothing but Modbus requests');
+  } else console.log('  (port 1502 is in use here: skipped)');
+  const u = dgram.createSocket('udp4'); const seen = []; u.on('message', (m) => seen.push(m));
+  if (await new Promise((resolve) => { u.once('error', () => resolve(false)); u.bind(1502, L, () => resolve(true)); })) {
+    closers.push(() => u.close());
+    for (const c of [cfg, on]) { assert.equal(await udpDetect({ ip: L, host: L, port: 1502 }, c), null); const p = new Probe('p', { host: L, tcp: 'none', udp: '1502', timeoutMs: 300, retries: 0 }, c); await p.run(); assert.match(p.state.udp.openFiltered[0].detail, /^Nothing was sent: TriStation/); }
+    assert.equal(seen.length, 0);
+  }
+});
+
 t('guard: nothing is sent to printers, nor to industrial ports while the option is off', async () => {
   for (const p of [9100, 9107]) { assert.match(holdBack('tcp', p, null, on), /printers/); assert.equal(holdBack('tcp', p, 'http', cfg), null); }
   assert.equal(holdBack('tcp', 9108, null, cfg), null); assert.equal(holdBack('udp', 9100, null, cfg), null);
-  for (const p of [102, 502, 789, 802, 1911, 2404, 4840, 9600, 20000, 44818, 47808]) { assert(holdBack('tcp', p, null, cfg), String(p)); assert.equal(holdBack('tcp', p, 'https', cfg), null); }
-  for (const p of [102, 502, 802, 4840]) assert.equal(holdBack('tcp', p, null, on), null); assert(holdBack('tcp', 20000, null, on), 'no check for DNP3: left alone'); assert.equal(holdBack('udp', 47808, null, on), null);
+  for (const p of [102, 502, 789, 802, 1502, 6607, 1911, 2404, 4840, 9600, 20000, 44818, 47808]) { assert(holdBack('tcp', p, null, cfg), String(p)); assert.equal(holdBack('tcp', p, 'https', cfg), null); }
+  for (const p of [102, 502, 802, 1502, 4840, 6607]) assert.equal(holdBack('tcp', p, null, on), null); assert(holdBack('tcp', 20000, null, on), 'no check for DNP3: left alone'); assert.equal(holdBack('udp', 47808, null, on), null);
   for (const s of ['modbus', 'modbus-tls', 's7', 'opcua', 'bacnet']) { assert(holdBack('tcp', 12345, s, cfg)); assert.equal(modules.isEnabled(s, cfg), false); assert.equal(modules.isEnabled(s, on), true); }
   assert.equal(DEFAULT_CONFIG.checkIndustrial, false);
-  const extra = defaultPortList(on).length - defaultPortList(cfg).length; assert.equal(extra, 5); assert.equal(defaultPortList({ ...on, ports: '502', udpPorts: '' }).filter((p) => p.port === 502).length, 1);
+  const extra = defaultPortList(on).length - defaultPortList(cfg).length; assert.equal(extra, 7);
+  for (const c of [cfg, on]) assert.match(holdBack('udp', 1502, null, c), /TriStation/, 'a safety controller: never'); assert.equal(modules.moduleFor('tcp', 1502, null, on), 'modbus'); assert.equal(defaultPortList({ ...on, ports: '502', udpPorts: '' }).filter((p) => p.port === 502).length, 1);
 
   // for real: ports 9100 and 20000 on this machine, through a scan and through the Probe tab
   const listen = (port) => new Promise((resolve) => { const got = []; const s = net.createServer((c) => { c.on('error', () => {}); c.on('data', (d) => got.push(d)); }); s.on('error', () => resolve(null)); s.listen(port, L, () => { closers.push(() => s.close()); resolve(got); }); });

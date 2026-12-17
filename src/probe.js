@@ -36,6 +36,9 @@ const COMMON_TCP = '1,7,9,13,17,19,20-23,25,26,37,42,43,49,53,69,70,79-90,99,100
   + '2484,3200,3300,5065,6380,7002,8140,8172,8501,9094,9142,9401,9419,15671,44300,50001,' // corporate: Oracle, SAP, WebLogic, Puppet, Web Deploy, Consul, Kafka, Cassandra, Veeam, RabbitMQ
   + '1880,1984,2010,5020,5021,5580,6052,6053,8581,8971,21063-21065,41794-41797,42001,42010,51826,' // home automation: hubs, ESPHome, HomeKit, Homematic, Control4, Crestron
   + '2007,2012-2014,3113,5620,5621,5630,5633,5634,5638,5650,6505,20010,25002,30010,50817,' // NICE Uptivity call recording
+  + '1502,5033,6607,7979,8050,8484,10081,' // solar and battery systems: Modbus of inverters, E3/DC, sonnen, APsystems, KACO, Hoymiles
+  + '555,664,2068,3520,3900,5120,5122-5124,5126,5127,7578,7582,16994,16995,17988,17990,' // management controllers of servers: Cisco, Supermicro, Lenovo, AMI, Intel AMT, HPE iLO
+  + '280,800,981,3443,4200,4343,4434,5050,5080,5443,6080,7080,8002,8096,8243,8280,8445,8448,8800,8843,8889,8920,9444,9445,9981,12443,18443,' // less common web ports
   + '25565,27015,27017,27018,28017,30000,32400,37777,44818,47808,49152-49157,50000,50070,51820,55443,60000,61616,62078';
 
 // UDP ports with a payload that makes the service answer.
@@ -53,10 +56,10 @@ const UDP_PAYLOADS = {
   11211: () => Buffer.from('000100000001000073746174730d0a', 'hex'), // memcached UDP "stats"
 };
 const UDP_NAMES = { 53: 'dns', 69: 'tftp', 88: 'kerberos', 123: 'ntp', 137: 'netbios-ns', 161: 'snmp', 389: 'cldap', 443: 'quic', 500: 'ike',
-  520: 'rip', 623: 'ipmi', 1194: 'openvpn', 1900: 'ssdp', 3391: 'rdp-udp (dtls)', 3702: 'ws-discovery', 4433: 'dtls', 4500: 'ike-natt',
+  520: 'rip', 623: 'ipmi', 664: 'ipmi', 1194: 'openvpn', 1900: 'ssdp', 3391: 'rdp-udp (dtls)', 3702: 'ws-discovery', 4433: 'dtls', 4500: 'ike-natt',
   5353: 'mdns', 5683: 'coap', 5684: 'coap-dtls', 11211: 'memcached', 51820: 'wireguard', 1434: 'sqlbrowser', 1701: 'l2tp', 5060: 'sip',
   3671: 'knx', 20002: 'kasa', 38899: 'wiz', 56700: 'lifx' };
-const COMMON_UDP = [53, 69, 88, 123, 137, 161, 389, 443, 500, 520, 623, 1194, 1434, 1701, 1900, 3391, 3702, 4433, 4500, 5060, 5353, 5683, 5684, 11211, 47808, 51820, 3671, 9999, 20002, 38899, 56700];
+const COMMON_UDP = [53, 69, 88, 123, 137, 161, 389, 443, 500, 520, 623, 664, 1194, 1434, 1701, 1900, 3391, 3702, 4433, 4500, 5060, 5353, 5683, 5684, 11211, 47808, 51820, 3671, 9999, 20002, 38899, 56700];
 
 // UDP sweeps larger than this count silent ports instead of listing each one.
 const LIST_SILENT_MAX = 1024;

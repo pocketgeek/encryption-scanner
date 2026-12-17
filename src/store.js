@@ -35,11 +35,21 @@ const DEFAULT_CONFIG = {
     // Home automation. Hubs: Home Assistant, Node-RED, Homebridge, Z-Wave JS (UI and server), Matter server, ESPHome dashboard, go2rtc, Frigate, Homematic
     // (2001, 2010 and their TLS ports); Hubitat, openHAB, Domoticz, Zigbee2MQTT and Hue are on 80, 443 and 8080. Devices: ESPHome, Kasa, Yeelight, Tuya,
     // HomeKit. Installers' systems: Lutron (8083, TLS), Control4, Crestron.
-    + '8123, 1880, 8581, 8091, 3000, 5580, 6052, 1984, 8971, 2001, 2010, 42001, 42010, 6053, 9999, 55443, 6668, 51826, 21063-21065, 8083, 5020, 5021, 41794-41797',
+    + '8123, 1880, 8581, 8091, 3000, 5580, 6052, 1984, 8971, 2001, 2010, 42001, 42010, 6053, 9999, 55443, 6668, 51826, 21063-21065, 8083, 5020, 5021, 41794-41797, '
+    // Solar and battery systems: E3/DC (5033), sonnen (7979; also 8080), APsystems (8050), Sungrow (8082), OpenEMS and FENECON (8084, 8085), KACO and
+    // Solplanet (8484), Hoymiles (10081), evcc (7070). Solarman, RCT Power and APsystems are on 8899, listed above; Modbus is with the industrial ports (guard.js).
+    + '5033, 7979, 8050, 8082, 8084, 8085, 8484, 10081, 7070, '
+    // Management controllers of servers (BMC), beyond 22, 80, 443 and 5900-5901, which are all that Dell iDRAC has: HPE iLO (17988, 17990), Supermicro
+    // (623, 3520), Lenovo (3900), Cisco (2068), AMI and the boards that use it (555, 5120, 5122-5124, 5126, 5127, 7578, 7582), Intel AMT and DASH (623, 664, 16992-16995)
+    + '555, 623, 664, 2068, 3520, 3900, 5120, 5122-5124, 5126, 5127, 7578, 7582, 16992-16995, 17988, 17990, '
+    // Less common web ports, HTTP and HTTPS: those found open most often, and the defaults of well-known products
+    + '82-85, 280, 444, 800, 808, 888, 981, 1311, 2082, 2086, 2087, 2095, 2096, 3001, 3128, 3443, 4000, 4040, 4200, 4343, 4433, 4434, 4444, 4445, 5050, 5080, 5443, 5800, 6080, '
+    + '7000, 7080, 7443, 7547, 7777, 8001, 8002, 8008, 8010, 8042, 8069, 8086-8088, 8090, 8096, 8180, 8181, 8243, 8280, 8444, 8445, 8448, 8800, 8834, 8843, 8880, 8888, 8889, 8920, '
+    + '9080, 9090, 9091, 9444, 9445, 9981, 10000, 12443, 18080, 18443',
   // UDP endpoints: a port counts as open only when the protocol answers
-  udpPorts: '500/ike, 4500/ike, 623/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls, 1434/sqlbrowser, 5060/sip, 1701/l2tp, 3671/knx, 20002/kasa, 56700/lifx, 38899/wiz',
+  udpPorts: '500/ike, 4500/ike, 623/ipmi, 664/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls, 1434/sqlbrowser, 5060/sip, 1701/l2tp, 3671/knx, 20002/kasa, 56700/lifx, 38899/wiz',
   modules: { smb: true, mssql: true, kerberos: true, vnc: true, pptp: true, openvpn: true, ipmi: true, snmp: true, dtls: true, quic: true, wireguard: true, sqlbrowser: true, sip: true, l2tp: true },
-  checkIndustrial: false,       // Modbus (also over TLS), Siemens S7, OPC UA and BACnet, and their ports: off, as old controllers can fault on any scan
+  checkIndustrial: false,       // Modbus (also of solar inverters, and over TLS), Siemens S7, OPC UA and BACnet, and their ports: off, as old controllers can fault on any scan
   checkPlaintext: true,         // flag services reachable without encryption (telnet, FTP/IMAP/... without STARTTLS)
   checkHTTP: true,              // HTTP->HTTPS redirect, HSTS
   checkAdminAPIs: true,         // admin APIs that answer without a login (Docker, kubelet, etcd, Elasticsearch, Consul), WinRM logins, AD CS web enrolment

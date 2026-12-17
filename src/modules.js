@@ -18,7 +18,7 @@ const REGISTRY = {
   vnc:       { path: './vnc/vnc', label: 'VNC', tcp: range(5900, 5910) },
   pptp:      { path: './pptp/pptp', label: 'PPTP', tcp: [1723] },
   openvpn:   { path: './openvpn/openvpn', label: 'OpenVPN', tcp: [1194], udp: [1194] },
-  ipmi:      { path: './ipmi/ipmi', label: 'IPMI', udp: [623] },
+  ipmi:      { path: './ipmi/ipmi', label: 'IPMI', udp: [623, 664] },
   snmp:      { path: './snmp/snmp', label: 'SNMP', udp: [161] },
   dtls:      { path: './dtls/dtls', label: 'DTLS', udp: [3391, 4433, 5684] },
   quic:      { path: './quic/quic', label: 'QUIC', udp: [443] },
@@ -27,7 +27,7 @@ const REGISTRY = {
   sip:       { path: './sip/sip', label: 'SIP', tcp: [5060], udp: [5060] },
   l2tp:      { path: './l2tp/l2tp', label: 'L2TP', udp: [1701] },
   // Industrial and building control: only with the option checkIndustrial, which is off by default (see guard.js)
-  modbus:    { path: './industrial/modbus', label: 'Modbus', tcp: [502], industrial: true },
+  modbus:    { path: './industrial/modbus', label: 'Modbus', tcp: [502, 1502, 6607], industrial: true },
   'modbus-tls': { path: './industrial/modbustls', label: 'Modbus Security', tcp: [802], industrial: true, overTLS: true },
   s7:        { path: './industrial/s7', label: 'Siemens S7', tcp: [102], industrial: true },
   opcua:     { path: './industrial/opcua', label: 'OPC UA', tcp: [4840], industrial: true },

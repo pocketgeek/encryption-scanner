@@ -7,13 +7,13 @@ const INDUSTRIAL_SERVICES = new Set(['modbus', 'modbus-tls', 's7', 'opcua', 'bac
 const PRINTER = (port) => port >= 9100 && port <= 9107;
 
 // Industrial and building control. Those without a check of their own are left alone even with the option on.
-const INDUSTRIAL_TCP = { 102: 'Siemens S7', 502: 'Modbus', 789: 'Red Lion Crimson', 802: 'Modbus Security', 1911: 'Niagara Fox', 2404: 'IEC 60870-5-104', 4840: 'OPC UA', 9600: 'OMRON FINS', 20000: 'DNP3', 44818: 'EtherNet/IP', 47808: 'BACnet' };
-const INDUSTRIAL_UDP = { 9600: 'OMRON FINS', 20000: 'DNP3', 44818: 'EtherNet/IP', 47808: 'BACnet' };
-const CHECKED = { tcp: new Set([102, 502, 802, 4840]), udp: new Set([47808]) };
+const INDUSTRIAL_TCP = { 102: 'Siemens S7', 502: 'Modbus', 789: 'Red Lion Crimson', 802: 'Modbus Security', 1502: 'Modbus of solar inverters', 6607: 'Modbus of solar inverters', 1911: 'Niagara Fox', 2404: 'IEC 60870-5-104', 4840: 'OPC UA', 9600: 'OMRON FINS', 20000: 'DNP3', 44818: 'EtherNet/IP', 47808: 'BACnet' };
+const INDUSTRIAL_UDP = { 1502: 'TriStation (Triconex safety controllers)', 9600: 'OMRON FINS', 20000: 'DNP3', 44818: 'EtherNet/IP', 47808: 'BACnet' };
+const CHECKED = { tcp: new Set([102, 502, 802, 1502, 4840, 6607]), udp: new Set([47808]) };
 
 // Added to the ports of every scan while the option is on
 const INDUSTRIAL_PORTS = [
-  { port: 102, transport: 'tcp', service: null }, { port: 502, transport: 'tcp', service: null }, { port: 802, transport: 'tcp', service: null }, { port: 4840, transport: 'tcp', service: null },
+  ...[...CHECKED.tcp].map((port) => ({ port, transport: 'tcp', service: null })),
   { port: 47808, transport: 'udp', service: 'bacnet' },
 ];
 

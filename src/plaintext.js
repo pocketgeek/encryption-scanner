@@ -76,8 +76,14 @@ const PORT_SERVICE = { 23: 'telnet', 513: 'rlogin', 514: 'rsh', 512: 'rexec', 63
 const ASK_FIRST = new Set(['sap', 'smartinstall', 'tacacs', 'oracle', 'db2', 'amqp', 'kafka', 'mqtt', 'memcached']);
 
 // What private protocols that cannot be confirmed usually have on a port: said in the note of an
-// unrecognised port, never used as its name. Home control, and NICE Uptivity (call recording) by its port tables.
+// unrecognised port, never used as its name. Home control, solar and battery systems, the management
+// controllers of servers, and NICE Uptivity (call recording) by its port tables.
 const PORT_USE = { 6668: 'a Tuya smart device (protocol 3.4 or later)', 5020: 'the Control4 director', 5021: 'the Control4 director (TLS)',
+  5033: 'an E3/DC home battery (RSCP)', 8899: 'a solar logger or inverter (Solarman, RCT Power, APsystems)', 10081: 'a Hoymiles solar gateway',
+  623: 'virtual media of a server management controller (Supermicro)', 2068: 'the remote console of a server management controller (Cisco CIMC)', 3520: 'the remote console of a server management controller (Supermicro)',
+  3900: 'the remote console of a server management controller (Lenovo, IBM)', 7578: 'the remote console of a server management controller (AMI)', 7582: 'the remote console of a server management controller (AMI, encrypted)',
+  ...Object.fromEntries([5120, 5122, 5123].map((p) => [p, 'virtual media of a server management controller (AMI)'])), ...Object.fromEntries([5124, 5126, 5127].map((p) => [p, 'virtual media of a server management controller (AMI, encrypted)'])),
+  16994: 'Intel AMT redirection (remote console and media)', 16995: 'Intel AMT redirection (TLS)', 17988: 'virtual media of HPE iLO', 17990: 'the remote console of HPE iLO',
   41794: 'Crestron control (CIP)', 41795: 'the Crestron console (CTP)', 41796: 'Crestron control (secure CIP)', 41797: 'the Crestron console (secure CTP)', 2007: 'NICE Uptivity On-Demand', 2013: 'NICE Uptivity CTI Core', 5620: 'the NICE Uptivity API server', 5621: 'the NICE Uptivity API server (events)',
   5630: 'NICE Uptivity live monitoring', 5633: 'NICE Uptivity screen recording', 5634: 'the NICE Uptivity desktop analytics script server', 5638: 'the NICE Uptivity logger service',
   5650: 'the NICE Uptivity web socket server (playback)', 6505: 'the NICE Uptivity service manager', 25002: 'NICE Uptivity speech analytics', 50817: 'the NICE Uptivity info broker' };

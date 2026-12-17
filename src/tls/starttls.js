@@ -28,6 +28,9 @@ const DEFAULT_SERVICES = {
   8501: 'consul', 8531: 'https', 9419: 'https', 15671: 'https', 44300: 'https', 50001: 'https',            // Consul, WSUS, Veeam, RabbitMQ, SAP
   30010: 'https', 5065: 'sips', // NICE Uptivity (metrics for tickers), NICE CXone (SIP with mutual TLS)
   2484: 'oracle-tls', 6380: 'redis-tls', 9094: 'kafka-tls', 9142: 'cassandra-tls',
+  // Less common web ports that usually have TLS: Dell OpenManage (1311), Aruba (4343), Sophos (4444), UniFi (8843), WSO2 (8243, 9444),
+  // Matrix (8448), Jellyfin (8920), Cockpit (9090), Webmin (10000); Intel AMT and DASH (664, 16993)
+  ...Object.fromEntries([444, 664, 981, 1311, 3443, 4343, 4433, 4434, 4444, 4445, 5443, 7443, 8243, 8444, 8445, 8448, 8843, 8920, 9090, 9444, 9445, 10000, 12443, 16993, 18443].map((p) => [p, 'https'])),
 };
 
 // Which services need a STARTTLS preamble (others are direct TLS).
