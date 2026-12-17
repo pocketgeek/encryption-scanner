@@ -45,7 +45,11 @@ const DEFAULT_CONFIG = {
     // Less common web ports, HTTP and HTTPS: those found open most often, and the defaults of well-known products
     + '82-85, 280, 444, 800, 808, 888, 981, 1311, 2082, 2086, 2087, 2095, 2096, 3001, 3128, 3443, 4000, 4040, 4200, 4343, 4433, 4434, 4444, 4445, 5050, 5080, 5443, 5800, 6080, '
     + '7000, 7080, 7443, 7547, 7777, 8001, 8002, 8008, 8010, 8042, 8069, 8086-8088, 8090, 8096, 8180, 8181, 8243, 8280, 8444, 8445, 8448, 8800, 8834, 8843, 8880, 8888, 8889, 8920, '
-    + '9080, 9090, 9091, 9444, 9445, 9981, 10000, 12443, 18080, 18443',
+    + '9080, 9090, 9091, 9444, 9445, 9981, 10000, 12443, 18080, 18443, '
+    // Media: Seerr (5055), Radarr (7878), Lidarr (8686), Sonarr (8989), Prowlarr (9696), Plex (32400), HEOS (1255), Google Cast (8009), Android TV remote
+    // control (6466, 6467), Amazon Echo (55442). Printers: IPP (631), Bambu Lab 3D printers (3002, 6000). Kiosks and web terminals: Fully Kiosk (2323),
+    // GoTTY (8222). Puppet Enterprise (4431, 8142, 8143, 8170). SOCKS proxies (1080).
+    + '5055, 7878, 8686, 8989, 9696, 32400, 1255, 8009, 6466, 6467, 55442, 631, 3002, 6000, 2323, 8222, 4431, 8142, 8143, 8170, 1080',
   // UDP endpoints: a port counts as open only when the protocol answers
   udpPorts: '500/ike, 4500/ike, 623/ipmi, 664/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls, 1434/sqlbrowser, 5060/sip, 1701/l2tp, 3671/knx, 20002/kasa, 56700/lifx, 38899/wiz, 9522/sma, 8899/goodwe',
   modules: { smb: true, mssql: true, kerberos: true, vnc: true, pptp: true, openvpn: true, ipmi: true, snmp: true, dtls: true, quic: true, wireguard: true, sqlbrowser: true, sip: true, l2tp: true },

@@ -189,6 +189,21 @@ t('SMA Speedwire: without encryption, and a device that only answers the discove
   for (const bad of [found.subarray(0, 17), WHO.subarray(0, 44), plainAnswer(WHO).subarray(0, 50)]) assert((await udp('sma', await udpServe(() => bad))).error, 'cut short');
 });
 
+t('HEOS: named by its heart beat, with the model of this player only', async () => {
+  const line = (command, more) => `${JSON.stringify({ heos: { command, result: 'success', message: '' }, ...more })}\r\n`;
+  const heos = (players) => serve((s, d) => {
+    if (d.equals(Buffer.from('heos://system/heart_beat\r\n'))) s.write(line('system/heart_beat'));
+    else if (d.equals(Buffer.from('heos://player/get_players\r\n'))) s.write(`${JSON.stringify({ heos: { command: 'player/get_players', result: 'success', message: 'command under process' } })}\r\n${line('player/get_players', { payload: players })}`);
+    else return false;
+  });
+  const player = (ip, model) => ({ name: 'Living room SECRET', pid: 123456, model, version: '3.139.175', ip, serial: 'SECRET1' });
+  const s = await heos([player('192.0.2.7', 'HEOS 1'), player(L, 'Denon AVR-X3600H')]); const r = await analyse(s, 'heos');
+  assert.equal(r.service, 'heos'); assert.equal(r.grade, 'B'); has(r, /medium: HEOS device takes commands from anyone/); assert.deepEqual(r.proto.details, { model: 'Denon AVR-X3600H', firmware: '3.139.175' });
+  assert(!/SECRET|123456|192\.0\.2/.test(JSON.stringify(r)), 'no names, ids or other players'); assert(s.received.every((d) => /^heos:\/\/(system\/heart_beat|player\/get_players)\r\n$/.test(d)), 'only the two requests that read');
+  assert.equal((await analyse(await heos([]), 'heos')).proto.details.model, null);
+  assert((await analyse(await serve((c, d) => void c.write(d)), 'heos')).error, 'an echo is no answer');
+});
+
 t('GoodWe: each kind of identification, without the serial number', async () => {
   const { parse, REQUESTS } = require('../src/home/goodwe');
   assert.deepEqual(REQUESTS.map((x) => x.toString('hex')).slice(0, 2), ['aa55c07f0102000241', 'f70388b800213ac1'], 'as in the goodwe library and its tests');

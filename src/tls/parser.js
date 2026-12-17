@@ -38,10 +38,15 @@ function splitRecords(buf) {
   return { records, rest: buf.subarray(off) };
 }
 
-/** Does this look like the start of a TLS record? */
+/**
+ * Does this look like the start of a server's TLS records? Other protocols can answer a hello with
+ * its own first bytes, so a handshake record must also begin with what a server may send first:
+ * ServerHello (2), or an empty HelloRequest (0).
+ */
 function looksLikeTLS(buf) {
   if (buf.length < 3) return false;
-  return [20, 21, 22, 23, 24].includes(buf[0]) && (buf[1] === 3 || (buf[1] === 0 && buf[2] === 2));
+  if (![20, 21, 22, 23, 24].includes(buf[0]) || !(buf[1] === 3 || (buf[1] === 0 && buf[2] === 2))) return false;
+  return buf[0] !== 22 || buf.length < 6 || buf[5] === 2 || (buf[5] === 0 && buf.length >= 9 && buf.readUIntBE(6, 3) === 0);
 }
 
 /** Splits a handshake byte stream into messages. */

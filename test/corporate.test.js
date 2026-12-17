@@ -20,7 +20,7 @@ const { parsePorts } = require('../src/targets');
 const { L, t, tTLS, closers, u16, u32, le16, le32, cat, serve, udpServe, cfg, target, analyse, udp, titles, has, hasNot, ours, web, httpServe, httpsServe, pair, run } = require('./standins');
 
 t('tables: every service has a probe and a finding; default and common ports contain the new ones', () => {
-  for (const s of ['redis', 'amqp', 'kafka', 'mqtt', 'memcached', 'zookeeper', 'cassandra', 'oracle', 'sap', 'db2', 'winrm', 'smartinstall', 'tacacs']) {
+  for (const s of ['redis', 'amqp', 'kafka', 'mqtt', 'memcached', 'zookeeper', 'cassandra', 'oracle', 'sap', 'db2', 'winrm', 'smartinstall', 'tacacs', 'socks', 'rsh']) {
     assert.equal(typeof PROBES[s], 'function', s); assert.equal(plain.plaintextFindings(s).length, 1, s);
   }
   const wanted = [3268, 3269, 6379, 6380, 2375, 2376, 2380, 2484, 4848, 5601, 5671, 5984, 5985, 6443, 7001, 7002, 8089, 8140, 8172, 8200, 8500, 8501, 8530, 8531, 9094, 9142, 9401, 9419, 10255, 15671, 15672, 44300, 50001,
@@ -334,12 +334,36 @@ t('Probe tab: an industrial port gets its own protocol and no TLS hello', async 
 
 t('solar and battery systems, management controllers and less common web ports are in the port lists', () => {
   const tcp = (c) => new Set(defaultPortList(c).filter((p) => p.transport === 'tcp').map((p) => p.port)); const def = tcp(DEFAULT_CONFIG); const common = new Set(parsePorts(COMMON_TCP).map((p) => p.port));
-  const wanted = { solar: [5033, 7070, 7979, 8050, 8082, 8084, 8085, 8484, 8899, 10081], bmc: [623, 664, 2068, 3520, 3900, 5120, 5123, 5900, 5901, 7578, 7582, 16992, 16993, 17988, 17990], web: [82, 444, 1311, 3128, 4444, 7443, 8008, 8088, 8444, 8888, 9090, 10000, 18443] };
+  const wanted = { solar: [5033, 7070, 7979, 8050, 8082, 8084, 8085, 8484, 8899, 10081], bmc: [623, 664, 2068, 3520, 3900, 5120, 5123, 5900, 5901, 7578, 7582, 16992, 16993, 17988, 17990], web: [82, 444, 1311, 3128, 4444, 7443, 8008, 8088, 8444, 8888, 9090, 10000, 18443],
+    media: [1255, 5055, 6466, 6467, 7878, 8009, 8686, 8989, 9696, 32400, 55442], other: [631, 1080, 2323, 3002, 4431, 6000, 8142, 8143, 8170, 8222] };
   for (const [k, list] of Object.entries(wanted)) for (const p of list) { assert(def.has(p), `${k}: ${p} is a default port`); assert(common.has(p), `${k}: ${p} is a common port`); }
   for (const p of tcp(on)) assert(common.has(p), `${p}: every default port is a common port of the Probe tab`);
   assert(defaultPortList(DEFAULT_CONFIG).some((p) => p.port === 664 && p.transport === 'udp' && p.service === 'ipmi')); assert.equal(modules.UDP_PORTS[664], 'ipmi');
   for (const p of [444, 8444, 9090, 10000]) assert.equal(DEFAULT_SERVICES[p], 'https', String(p)); assert.equal(DEFAULT_SERVICES[2087], 'https');
   for (const p of [5033, 10081, 17990, 7578]) assert(plain.PORT_USE[p] && !DEFAULT_SERVICES[p], `${p}: described, not named`);
+});
+
+t('SOCKS: without a login, with one, and something else on the port', async () => {
+  const proxy = (method) => serve((s, d) => (d.equals(Buffer.from([5, 2, 0, 2])) ? void s.write(Buffer.from([5, method])) : false));
+  const s = await proxy(0); const open = await analyse(s, 'socks'); assert.equal(open.service, 'socks'); assert.equal(open.grade, 'C'); has(open, /high: SOCKS proxy accepts clients without a login/); assert(s.received.every((d) => d.length === 4), 'the greeting, and no request');
+  for (const m of [2, 0xff]) { const r = await analyse(await proxy(m), 'socks'); assert.equal(r.service, 'socks'); assert.equal(r.grade, 'B'); hasNot(r, /without a login/); }
+  for (const other of [(c, d) => void c.write(d), (c) => void c.end('HTTP/1.1 400 Bad Request\r\n\r\n'), () => false]) assert.notEqual((await analyse(await serve(other), 'socks')).service, 'socks');
+});
+
+t('port 514: rsh only when the server hangs up as rshd does, not a silent syslog receiver', async () => {
+  const on514 = async (srv) => { const { port } = srv.address(); plain.PORT_SERVICE[port] = 'rsh'; plain.PORT_USE[port] = plain.PORT_USE[514]; try { return await analyse(srv, null); } finally { delete plain.PORT_SERVICE[port]; delete plain.PORT_USE[port]; } };
+  const quiet = await on514(await serve(() => undefined)); // which hangs up after 1.5 idle seconds
+  assert.equal(quiet.service, 'unknown'); assert.equal(quiet.grade, null); assert.deepEqual(quiet.findings, []); assert.match(quiet.note, /possibly a syslog receiver, or rsh/);
+  const rshd = await on514(await serve(() => undefined, (c) => c.end())); assert.equal(rshd.service, 'rsh'); assert.equal(rshd.grade, 'F'); has(rshd, /critical: rsh open/);
+  assert.equal((await on514(await serve(() => undefined, (c) => c.end('\x01rshd: Permission denied.\n')))).service, 'rsh');
+});
+
+t('an answer that only starts like TLS is not TLS', async () => {
+  const { looksLikeTLS } = require('../src/tls/parser');
+  const nas = Buffer.from('1603000200000001010000000000000000000000000000000000000000000000', 'hex'); // what ports 3261, 3263 and 3264 of a Synology NAS answered to a TLS hello
+  const r = await analyse(await serve((s, d) => (d[0] === 0x16 ? void s.end(nas) : undefined)), null); assert.equal(r.service, 'unknown'); assert.equal(r.grade, null); assert.equal(r.tls, false); assert.deepEqual(r.findings, []);
+  assert.equal((await analyse(await serve((s, d) => void s.write(d)), null)).tls, false, 'nor is an echo of the hello');
+  for (const [h, yes] of [['1603', false], ['160303', true], ['160303004a02000046', true], ['160303000400000000', true], ['15030300020228', true], ['160303004a01000046', false], ['485454502f312e31', false]]) assert.equal(looksLikeTLS(Buffer.from(h, 'hex')), yes, h);
 });
 
 t('port 1502: Modbus of inverters only with the option on, TriStation on UDP never', async () => {

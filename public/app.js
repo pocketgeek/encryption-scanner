@@ -15,7 +15,7 @@ const PROTOS = [...TLS_PROTOS, 'RDP-STD', 'SSH-1', 'SSH-2', 'IKEv1', 'IKEv2'];
 // Protocols reported by the other modules (SMB, SQL Server, DTLS, QUIC, SNMP, IPMI, ...): status by name.
 function protoStatusOf(p) {
   if (PROTO_STATUS[p]) return PROTO_STATUS[p];
-  if (/^(SMB1|PPTP|SNMPv1|SNMPv2c|IPMI ?1\.5|DTLS ?1\.0$|SIP$|L2TP|Modbus TCP|S7comm|ISO-on-TCP|BACnet|KNXnet|ESPHome \(plain|Kasa|Tuya 3\.1|LIFX|WiZ|Yeelight|Speedwire$|GoodWe)/i.test(p)) return /SMB1|PPTP|IPMI|Modbus/i.test(p) ? 'critical' : 'serious';
+  if (/^(SMB1|PPTP|SNMPv1|SNMPv2c|IPMI ?1\.5|DTLS ?1\.0$|SIP$|L2TP|Modbus TCP|S7comm|ISO-on-TCP|BACnet|KNXnet|ESPHome \(plain|Kasa|Tuya 3\.1|LIFX|WiZ|Yeelight|Speedwire$|GoodWe|HEOS)/i.test(p)) return /SMB1|PPTP|IPMI|Modbus/i.test(p) ? 'critical' : 'serious';
   if (/^(SMB ?2|IPMI ?2|VNC|TP-Link|Tuya)/i.test(p)) return 'warning';
   if (/^(SMB ?3|DTLS ?1\.[23]|QUIC|SNMPv3|Kerberos|OpenVPN|WireGuard|TDS ?8|ESPHome|HomeKit|KNX IP Secure|Modbus Security)/i.test(p)) return 'good';
   return 'neutral';

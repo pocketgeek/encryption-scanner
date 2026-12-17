@@ -222,6 +222,15 @@ async function tacacs(target) {
     'The server went on with a login that was not protected by the shared secret, so administrators\' passwords can cross the network readable. Configure a key for every client and refuse unencrypted sessions.')] : [] };
 }
 
-const PROBES = { redis, amqp, kafka, mqtt, memcached, zookeeper, cassandra, oracle, sap, db2, winrm, smartinstall, tacacs };
+/** SOCKS 5 (RFC 1928): the greeting, offering no login and a username with password; the proxy picks one. Nothing is requested through it. */
+async function socks(target) {
+  const d = await exchange(target, Buffer.from([5, 2, 0, 2]), (b) => b.length >= 2);
+  if (d.length !== 2 || d[0] !== 5 || ![0, 2, 0xff].includes(d[1])) return null;
+  if (d[1] !== 0) return { banner: `SOCKS 5 proxy: ${d[1] === 2 ? 'login required' : 'refuses clients without another kind of login'}` };
+  return { banner: 'SOCKS 5 proxy: no login required', findings: [open('high', 'SOCKS proxy accepts clients without a login',
+    'Whoever reaches the port can probably have the proxy connect to other addresses, from inside this network and under its address (the scanner did not try). Require a login, limit the proxy to the hosts that need it, and never make it reachable from the internet.')] };
+}
+
+const PROBES = { redis, amqp, kafka, mqtt, memcached, zookeeper, cassandra, oracle, sap, db2, winrm, smartinstall, tacacs, socks };
 
 module.exports = { PROBES, identifyWinRM, fromEBCDIC };

@@ -41,6 +41,7 @@ const REGISTRY = {
   yeelight:  { path: './home/yeelight', label: 'Yeelight', tcp: [55443], home: true },
   lifx:      { path: './home/lifx', label: 'LIFX', udp: [56700], home: true },
   wiz:       { path: './home/wiz', label: 'WiZ', udp: [38899], home: true },
+  heos:      { path: './home/heos', label: 'HEOS', tcp: [1255], home: true },
   knx:       { path: './home/knx', label: 'KNX', udp: [3671], home: true },
   sma:       { path: './home/sma', label: 'SMA Speedwire', udp: [9522], home: true },
   goodwe:    { path: './home/goodwe', label: 'GoodWe', udp: [8899], home: true },

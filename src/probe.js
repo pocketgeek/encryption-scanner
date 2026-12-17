@@ -39,6 +39,7 @@ const COMMON_TCP = '1,7,9,13,17,19,20-23,25,26,37,42,43,49,53,69,70,79-90,99,100
   + '1502,5033,6607,7979,8050,8484,10081,' // solar and battery systems: Modbus of inverters, E3/DC, sonnen, APsystems, KACO, Hoymiles
   + '555,664,2068,3520,3900,5120,5122-5124,5126,5127,7578,7582,16994,16995,17988,17990,' // management controllers of servers: Cisco, Supermicro, Lenovo, AMI, Intel AMT, HPE iLO
   + '280,800,981,3443,4200,4343,4434,5050,5080,5443,6080,7080,8002,8096,8243,8280,8445,8448,8800,8843,8889,8920,9444,9445,9981,12443,18443,' // less common web ports
+  + '1255,3002,4431,5055,6466,6467,7878,8142,8143,8170,8686,8989,9696,55442,' // media apps and players, Bambu Lab printers, Puppet Enterprise
   + '25565,27015,27017,27018,28017,30000,32400,37777,44818,47808,49152-49157,50000,50070,51820,55443,60000,61616,62078';
 
 // UDP ports with a payload that makes the service answer.

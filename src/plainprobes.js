@@ -12,7 +12,7 @@
 const crypto = require('crypto');
 const { connect, IO } = require('./tls/conn');
 const { authChallenge } = require('./plaintext');
-const { exchange, u32s } = require('./exchange');
+const { dialog, exchange, u32s } = require('./exchange');
 const corporate = require('./corpprobes');
 
 // ---- ONC RPC over TCP (RFC 5531): record marking, AUTH_NONE calls ----
@@ -280,6 +280,17 @@ async function reolink(target) {
   return { banner: 'Reolink private protocol (Baichuan)', note: 'No TLS: the vendor\'s own encryption' };
 }
 
-const PROBES = { rsync, nfs, rpcbind, iscsi, afp, nut, apcupsd, libvirt, rtsp, rtmp, dahua, dhip, reolink, ...corporate.PROBES };
+/**
+ * rsh: rshd hangs up at once and without a word on a client whose port is not privileged (below 1024), which the
+ * scanner's never is; some say "Permission denied" first. Nothing is sent. A syslog receiver, which
+ * often has the same port (514), waits for messages, and hangs up later if at all.
+ */
+async function rsh(target) {
+  const r = await dialog(target, (io) => io.read((b) => b.length > 0, 1000));
+  const refused = r && (r.data.length ? r.data[0] === 1 && /denied/i.test(r.data.toString('latin1')) : r.reason === 'closed' || r.reason === 'error');
+  return refused ? { banner: 'hangs up on a client without a privileged port, as rshd does' } : null;
+}
+
+const PROBES = { rsh, rsync, nfs, rpcbind, iscsi, afp, nut, apcupsd, libvirt, rtsp, rtmp, dahua, dhip, reolink, ...corporate.PROBES };
 
 module.exports = { PROBES, rpcCall, rpcRecords, rpcReply };
