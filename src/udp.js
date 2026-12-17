@@ -7,7 +7,7 @@ const net = require('net');
 
 /**
  * Send `packet` to target:port and wait for a datagram accepted by `match(msg)`.
- * Retransmits (same socket) up to `tries` times, `timeout` ms apart.
+ * Retransmits (same socket) up to `tries` times, `timeout` ms apart. Of a list of packets, each try sends the next one.
  * `opts.followUp(msg)` may return a last packet to send from the same port before it is closed.
  * Resolves { data, rinfo } | { closed: true } | { timeout: true } | { error }. Never rejects.
  */
@@ -37,8 +37,9 @@ function udpExchange(target, port, packet, match = () => true, opts = {}) {
     });
     const send = () => {
       if (finished) return;
+      const next = Array.isArray(packet) ? packet[sent % packet.length] : packet;
       sent++;
-      sock.send(packet, (e) => { if (e) done(e.code === 'ECONNREFUSED' ? { closed: true } : { error: e.code || e.message }); });
+      sock.send(next, (e) => { if (e) done(e.code === 'ECONNREFUSED' ? { closed: true } : { error: e.code || e.message }); });
       timer = setTimeout(() => (sent < tries ? send() : done({ timeout: true })), timeout);
     };
     try { sock.connect(port, ip, (e) => (e ? done({ error: e.message }) : send())); }

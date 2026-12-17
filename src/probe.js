@@ -58,8 +58,8 @@ const UDP_PAYLOADS = {
 const UDP_NAMES = { 53: 'dns', 69: 'tftp', 88: 'kerberos', 123: 'ntp', 137: 'netbios-ns', 161: 'snmp', 389: 'cldap', 443: 'quic', 500: 'ike',
   520: 'rip', 623: 'ipmi', 664: 'ipmi', 1194: 'openvpn', 1900: 'ssdp', 3391: 'rdp-udp (dtls)', 3702: 'ws-discovery', 4433: 'dtls', 4500: 'ike-natt',
   5353: 'mdns', 5683: 'coap', 5684: 'coap-dtls', 11211: 'memcached', 51820: 'wireguard', 1434: 'sqlbrowser', 1701: 'l2tp', 5060: 'sip',
-  3671: 'knx', 20002: 'kasa', 38899: 'wiz', 56700: 'lifx' };
-const COMMON_UDP = [53, 69, 88, 123, 137, 161, 389, 443, 500, 520, 623, 664, 1194, 1434, 1701, 1900, 3391, 3702, 4433, 4500, 5060, 5353, 5683, 5684, 11211, 47808, 51820, 3671, 9999, 20002, 38899, 56700];
+  3671: 'knx', 20002: 'kasa', 38899: 'wiz', 56700: 'lifx', 8899: 'goodwe', 9522: 'sma' };
+const COMMON_UDP = [53, 69, 88, 123, 137, 161, 389, 443, 500, 520, 623, 664, 1194, 1434, 1701, 1900, 3391, 3702, 4433, 4500, 5060, 5353, 5683, 5684, 11211, 47808, 51820, 3671, 9999, 20002, 38899, 56700, 8899, 9522];
 
 // UDP sweeps larger than this count silent ports instead of listing each one.
 const LIST_SILENT_MAX = 1024;

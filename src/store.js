@@ -47,7 +47,7 @@ const DEFAULT_CONFIG = {
     + '7000, 7080, 7443, 7547, 7777, 8001, 8002, 8008, 8010, 8042, 8069, 8086-8088, 8090, 8096, 8180, 8181, 8243, 8280, 8444, 8445, 8448, 8800, 8834, 8843, 8880, 8888, 8889, 8920, '
     + '9080, 9090, 9091, 9444, 9445, 9981, 10000, 12443, 18080, 18443',
   // UDP endpoints: a port counts as open only when the protocol answers
-  udpPorts: '500/ike, 4500/ike, 623/ipmi, 664/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls, 1434/sqlbrowser, 5060/sip, 1701/l2tp, 3671/knx, 20002/kasa, 56700/lifx, 38899/wiz',
+  udpPorts: '500/ike, 4500/ike, 623/ipmi, 664/ipmi, 161/snmp, 1194/udp/openvpn, 443/quic, 3391/dtls, 4433/dtls, 22443/dtls, 1434/sqlbrowser, 5060/sip, 1701/l2tp, 3671/knx, 20002/kasa, 56700/lifx, 38899/wiz, 9522/sma, 8899/goodwe',
   modules: { smb: true, mssql: true, kerberos: true, vnc: true, pptp: true, openvpn: true, ipmi: true, snmp: true, dtls: true, quic: true, wireguard: true, sqlbrowser: true, sip: true, l2tp: true },
   checkIndustrial: false,       // Modbus (also of solar inverters, and over TLS), Siemens S7, OPC UA and BACnet, and their ports: off, as old controllers can fault on any scan
   checkPlaintext: true,         // flag services reachable without encryption (telnet, FTP/IMAP/... without STARTTLS)

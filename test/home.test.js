@@ -35,7 +35,7 @@ const wsServe = (path, messages, close, html) => serve((s, d) => {
 t('tables: default and common ports, options, hints', () => {
   const def = defaultPortList(DEFAULT_CONFIG); const common = new Set(parsePorts(COMMON_TCP).map((p) => p.port));
   for (const p of [...Object.keys(HUB_PORTS).map(Number), 6053, 9999, 55443, 6668, 51826, 21063, 41794, 41797, 5020, 5021]) { assert(def.some((x) => x.port === p && x.transport === 'tcp'), `default ${p}`); assert(common.has(p), `common ${p}`); }
-  for (const [p, s] of [[3671, 'knx'], [20002, 'kasa'], [56700, 'lifx'], [38899, 'wiz']]) { assert(def.some((x) => x.port === p && x.transport === 'udp' && x.service === s), s); assert(COMMON_UDP.includes(p)); }
+  for (const [p, s] of [[3671, 'knx'], [20002, 'kasa'], [56700, 'lifx'], [38899, 'wiz'], [9522, 'sma'], [8899, 'goodwe']]) { assert(def.some((x) => x.port === p && x.transport === 'udp' && x.service === s), s); assert(COMMON_UDP.includes(p)); }
   for (const [name, m] of Object.entries(modules.REGISTRY).filter(([, x]) => x.home)) {
     assert.equal(typeof modules.load(name).detect, 'function'); assert.equal(typeof modules.load(name).analyze, 'function');
     assert(modules.isEnabled(name, {})); assert(!modules.isEnabled(name, off)); for (const p of m.tcp || []) assert.equal(modules.moduleFor('tcp', p, null, off), null);
@@ -169,7 +169,41 @@ t('smart lights: LIFX, WiZ, Yeelight', async () => {
   const yee = await analyse(await serve((s, d) => { const q = JSON.parse(d.toString()); if (q.method !== 'get_prop') return false; s.write('{"id":1,"result":["on"]}\r\n'); }), 'yeelight');
   for (const [r, name] of [[lifx, 'LIFX'], [wiz, 'WiZ'], [yee, 'Yeelight']]) { assert.deepEqual(r.protocolList, [name]); assert.equal(r.grade, 'B', name); has(r, new RegExp(`medium: ${name} light takes commands`)); }
   assert.equal(wiz.proto.details.model, 'ESP01_SHRGB1C_31'); assert(!/SECRET/.test(JSON.stringify(wiz)));
-  for (const name of ['lifx', 'wiz', 'knx']) assert((await udp(name, await udpServe((m) => m))).error, `${name}: an echo is no answer`);
+  for (const name of ['lifx', 'wiz', 'knx', 'sma', 'goodwe']) assert((await udp(name, await udpServe((m) => m))).error, `${name}: an echo is no answer`);
+});
+
+t('SMA Speedwire: without encryption, and a device that only answers the discovery', async () => {
+  const { DISCOVER, WHO } = require('../src/home/sma');
+  assert.equal(DISCOVER.toString('hex'), '534d4100000402a0ffffffff0000002000000000', 'as in SMA\'s document'); assert.equal(WHO.length, 58); assert.equal(WHO.readUInt16BE(12), WHO.length - 20);
+  // the answer pictured in SMA's "Speedwire Device Discovery", with another address
+  const found = Buffer.from('534d4100000402a000000001000200000001' + '0004001000010001' + '0004002000000001' + '00040030c0000201' + '0004004000000000' + '00000000', 'hex');
+  const serial = 1234567890; // an answer to WHO: from the device to us, the same packet, the command of an answer
+  const plainAnswer = (m) => { const b = Buffer.from(m); m.copy(b, 20, 28, 34); le16(0x0174).copy(b, 28); le32(serial).copy(b, 30); b[42] = 1; return b; };
+  const device = ({ discovery, unencrypted }) => udpServe((m) => (m.equals(DISCOVER) ? (discovery ? found : null) : m.equals(WHO) && unencrypted ? plainAnswer(m) : null));
+  for (const discovery of [true, false]) {
+    const r = await udp('sma', await device({ discovery, unencrypted: true })); assert.equal(r.grade, 'C'); assert.equal(r.encrypted, false); assert.deepEqual(r.protocolList, ['Speedwire']); has(r, /high: SMA device answers Speedwire without encryption/);
+    assert(!JSON.stringify(r).includes(String(serial)), 'no serial number');
+  }
+  const only = await udp('sma', await device({ discovery: true })); assert.equal(only.grade, null); assert.equal(only.proto.encrypted, null); assert.deepEqual(only.findings, []); assert.match(only.note, /encryption is on, or it is a meter/); assert(!/192\.0\.2|c0000201/.test(JSON.stringify(only)));
+  for (const a of [{ discovery: true }, { unencrypted: true }]) { const s = await device(a); const p = { ip: L, host: L, port: s.address().port, service: 'sma' }; assert.equal(await udpDetect(p, cfg), 'sma'); assert.equal(await udpDetect(p, off), null); }
+  for (const bad of [found.subarray(0, 17), WHO.subarray(0, 44), plainAnswer(WHO).subarray(0, 50)]) assert((await udp('sma', await udpServe(() => bad))).error, 'cut short');
+});
+
+t('GoodWe: each kind of identification, without the serial number', async () => {
+  const { parse, REQUESTS } = require('../src/home/goodwe');
+  assert.deepEqual(REQUESTS.map((x) => x.toString('hex')).slice(0, 2), ['aa55c07f0102000241', 'f70388b800213ac1'], 'as in the goodwe library and its tests');
+  // answers of real inverters, from the samples of the goodwe library (github.com/marcelblijleven/goodwe)
+  const es = Buffer.from('aa557fc001824d3233323347475735303438442d45532331300000000000000000000000000039353034384553553232375730303030333630303431302d30343032352d3233213431302d30323033342d313603104f', 'hex');
+  const et = Buffer.from('aa55f703420000177000fe303030303045485530303030303030304757363030302d454820000300030145001000bc30343033342d30332d53313030323034312d31362d533030d99b', 'hex');
+  const dt = Buffer.from('aa557f0350000200aa0001353031374b4454543030425730303030475731374b542d445420ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff0000000c000c000d03a300820001000011f6', 'hex');
+  const nameless = Buffer.from('aa557fc001824c00020002050000000000000000000000000000000000000000000000000000353630303045534e3030415730303030000000000000000000000000000000000e30323032302d30302d53000508c3', 'hex');
+  const inverter = (...answers) => udpServe((m) => answers[REQUESTS.findIndex((x) => x.equals(m))] || null);
+  for (const [answers, model, protocols, secret] of [[[es], 'GW5048D-ES', ['GoodWe (AA55)'], /95048ESU/], [[null, et], 'GW6000-EH', ['GoodWe (Modbus RTU)'], /00000EHU/], [[null, null, dt], 'GW17KT-DT', ['GoodWe (Modbus RTU)'], /5017KDTT/], [[nameless, et], 'GW6000-EH', ['GoodWe (AA55)', 'GoodWe (Modbus RTU)'], /5600ESN|00000EHU/]]) {
+    const s = await inverter(...answers); const r = await udp('goodwe', s); assert.equal(r.grade, 'C'); assert.equal(r.encrypted, false); assert.deepEqual(r.protocolList, protocols); assert.equal(r.proto.details.model, model); has(r, /high: GoodWe inverter takes commands from anyone/);
+    assert(!secret.test(JSON.stringify(r)), 'no serial number'); assert(s.received.every((m) => REQUESTS.some((x) => x.equals(m))), 'nothing but the three requests');
+    const p = { ip: L, host: L, port: s.address().port, service: 'goodwe' }; assert.equal(await udpDetect(p, cfg), 'goodwe'); assert.equal(await udpDetect(p, off), null);
+  }
+  for (const m of [es, et, dt]) { const bad = Buffer.from(m); bad[20] ^= 1; assert.equal(parse(bad), null, 'wrong checksum'); for (let i = 0; i < m.length; i++) assert.equal(parse(m.subarray(0, i)), null, 'cut short'); }
 });
 
 t('KNX: without, with and with partly required IP Secure', async () => {

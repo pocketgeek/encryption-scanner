@@ -7,7 +7,7 @@ const HOSTNAME = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?
 const intToIp = (n) => [24, 16, 8, 0].map((s) => Math.floor(n / 2 ** s) % 256).join('.');
 
 // Services that only exist over UDP: "161/snmp" means UDP without writing "/udp".
-const UDP_SERVICES = new Set(['ike', 'ipmi', 'snmp', 'quic', 'dtls', 'wireguard', 'sqlbrowser', 'l2tp', 'bacnet', 'knx', 'lifx', 'wiz', 'ntp', 'dns-udp']);
+const UDP_SERVICES = new Set(['ike', 'ipmi', 'snmp', 'quic', 'dtls', 'wireguard', 'sqlbrowser', 'l2tp', 'bacnet', 'knx', 'lifx', 'wiz', 'sma', 'goodwe', 'ntp', 'dns-udp']);
 
 /**
  * Parse ports like "443, 8443, 1000-1010, 2525/smtp, 161/udp, 500/udp/ike, 623/ipmi, 1194/tcp/openvpn".
