@@ -23,8 +23,8 @@ binding), which use Node's own TLS client. Cipher analysis never depends on it.
 ## Screenshots
 
 Scan of `www.google.com` on ports 80 and 443. The name resolves to eight addresses. On 443
-each address presents a different certificate when no server name is sent, which gets its
-own row, so the scan found 24 endpoints.
+each address presents a different certificate when no server name is sent, which counts as
+an endpoint of its own, so the scan found 24 endpoints, three on each address.
 
 **Overview:** summary counts, protocol support, grades, the most common findings and
 post-quantum key exchange. At the top of every tab, one bar shows the progress of port
@@ -32,15 +32,21 @@ discovery and another that of port analysis.
 
 ![Dashboard overview](docs/screenshots/overview.jpg)
 
-**Results:** one row per endpoint. Columns sort, and the bar above them filters by text,
-grade, protocol or service (those lists offer only what the scan on screen contains),
+**Results:** one row per IP address. An address with several endpoints shows them
+together: its ports with their services, its worst grade, and its weak ciphers and
+findings added up. Protocols are shown per endpoint: click the row to list its endpoints
+beneath it (the first address in the screenshot is open), or the **+** in the table
+heading to open every address. With "Group by IP" switched off, the list has one row per
+endpoint. Columns sort in both views, and the bar above them filters by text, grade,
+protocol or service (those lists offer only what the scan on screen contains),
 high/critical findings, unencrypted ports, and missing post-quantum key exchange. The PDF
 export keeps the filters; CSV and JSON always contain the whole scan.
 
 ![Results table](docs/screenshots/results.jpg)
 
-**Endpoint details:** click a row to see its findings, HTTP headers, the server names
-tried, every cipher suite accepted for each protocol version, and the certificate chain.
+**Endpoint details:** click an endpoint to see its findings, HTTP headers, the server
+names tried, every cipher suite accepted for each protocol version, and the certificate
+chain.
 
 ![Endpoint details](docs/screenshots/details.jpg)
 
@@ -150,7 +156,7 @@ Things that work differently in a container:
 | Discovery | TCP connect scan of every target × port, plus UDP probes that only count a port as open when the protocol answers (WireGuard never answers, so it is listed unless the port is closed). Targets can be CIDRs, ranges, single IPs, hostnames or IPv6 addresses, with optional ports per target (`host:22,80-90,161/udp,500/udp/ike`), a service hint for a protocol on an unusual port (`host:2525/smtp,8555/rtsp`) and an exclusion list. Excluded hosts are never connected to, however a scan reaches them: an excluded address is skipped even when a target name resolves to it, an excluded name also excludes every address it resolves to, and it is never sent as a server name. The Probe tab refuses excluded hosts as well. |
 | Probe tab | Stand-alone TCP/UDP port scan of one host (common ports, 1–1024, all 65535 or custom). Identifies services by banner, TLS, HTTP and protocol handshakes. UDP ports get protocol-specific payloads (DNS, NTP, SNMP, IKE, IPMI, QUIC, DTLS, OpenVPN, SSDP, …) and are reported open, closed or open\|filtered. Selected ports can be written to the targets as `host:ports`. |
 | TLS detection | Direct TLS, plus STARTTLS for SMTP, IMAP, POP3, FTP, LDAP, XMPP, NNTP, Sieve, PostgreSQL, MySQL, RDP, VMware's authentication daemon and Network UPS Tools. On unknown ports it detects STARTTLS services from their banner. Some servers refuse every handshake that doesn't name a site they serve (a fatal `unrecognized_name` alert), which hides them from a scan by address. Such an endpoint is retried with the address's reverse-DNS, mDNS or NetBIOS names as SNI and analysed under the first one the server accepts. If none is accepted it is reported as not analysed (grade `?`), not as lacking TLS. |
-| Sites on one address | One address can serve several sites on a TLS port, told apart by the server name (SNI). So on every TLS port the scanner asks for the certificate under each name the address is known by (all of its reverse-DNS names, or its mDNS / NetBIOS name). For a host name target it also asks without a name, as a scan of the address itself would. Each answer that brings a certificate not seen yet is a different site: it gets a full analysis and its own row, marked "found by server name" or "by address, no server name". Names that lead to a certificate already seen cost one handshake and add no row. The details panel lists every name tried and what it led to. Target names and excluded names are left out. This covers TLS over TCP (direct and STARTTLS), not QUIC or DTLS. |
+| Sites on one address | One address can serve several sites on a TLS port, told apart by the server name (SNI). So on every TLS port the scanner asks for the certificate under each name the address is known by (all of its reverse-DNS names, or its mDNS / NetBIOS name). For a host name target it also asks without a name, as a scan of the address itself would. Each answer that brings a certificate not seen yet is a different site: it gets a full analysis and is listed as an endpoint of its own, marked "found by server name" or "by address, no server name". Names that lead to a certificate already seen cost one handshake and add no endpoint. The details panel lists every name tried and what it led to. Target names and excluded names are left out. This covers TLS over TCP (direct and STARTTLS), not QUIC or DTLS. |
 | Protocols | SSL 2.0 (its own wire format), SSL 3.0, and TLS 1.0, 1.1, 1.2 and 1.3. SSL 1.0 was never released and has no wire format, so nothing can test for it. |
 | Cipher suites | About 370 IANA, legacy and vendor suites, plus all SSL 2.0 cipher kinds, enumerated per protocol. Each suite is rated insecure, weak, acceptable or strong, with the reasons. |
 | Server preference | Whether the server enforces its own cipher order, and what that order is. |
@@ -200,7 +206,8 @@ reads, ROBOT oracles, renegotiation DoS).
 ## Reports
 
 The Results tab can export each scan as CSV, as JSON (everything, including full cipher lists), or as a PDF report
-(**Save PDF**). The PDF honours the search and filters currently set in the dashboard. It contains the summary,
+(**Save PDF**). The PDF honours the search and filters currently set in the dashboard. "Group by IP" only changes
+the list on screen: every export lists each endpoint. The PDF contains the summary,
 protocol and grade charts, a list of all findings with the number of endpoints each affects, the changes since the
 previous scan, the endpoint table (each endpoint with its findings and their severity) and a section per endpoint
 with its findings explained, weak algorithms, certificate and SSH host keys. Endpoints are grouped by host and

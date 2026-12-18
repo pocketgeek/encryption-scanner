@@ -75,6 +75,7 @@
       <label title="Only endpoints with high or critical findings"><input type="checkbox" id="fIssues"> High/critical only</label>
       <label title="Include open ports that have no encryption"><input type="checkbox" id="fNonTls" checked> Show unencrypted</label>
       <label title="Endpoints offering only classical key exchange (no ML-KEM / sntrup hybrid), plus unencrypted ones. Endpoints whose key exchange could not be determined are left out."><input type="checkbox" id="fNoPq"> Not post-quantum only</label>
+      <label title="One row per IP address. An address with several endpoints shows them together: click its row to list them. Without this, the list has one row per endpoint."><input type="checkbox" id="fGroup" checked> Group by IP</label>
       <span class="exports">
         <a id="exportCsv" class="btnlink" href="#">CSV</a>
         <a id="exportJson" class="btnlink" href="#">JSON</a>
@@ -83,7 +84,7 @@
     </div>
     <table class="grid" id="resultsTable">
       <thead><tr>
-        <th data-sort="host">Hostname</th><th data-sort="ip">IP address</th><th data-sort="port">Port</th><th data-sort="service">Service</th>
+        <th data-sort="host"><button type="button" id="expandAll" class="expander" hidden>+</button>Hostname</th><th data-sort="ip">IP address</th><th data-sort="port">Port</th><th data-sort="service">Service</th>
         <th data-sort="grade">Grade</th><th>Protocols</th><th data-sort="pq" title="Post-quantum (hybrid ML-KEM / sntrup) key exchange">PQ</th><th data-sort="weak">Weak ciphers</th>
         <th data-sort="cert">Certificate</th><th data-sort="expires">Expires</th><th data-sort="issues">Findings</th>
       </tr></thead>

@@ -78,7 +78,8 @@ const sevBadge = (s) => badge(SEV[s][0], SEV[s][1], s);
 const strengthBadge = (s, reasons) => badge(STRENGTH[s][0], STRENGTH[s][1], STRENGTH[s][2], (reasons || []).join('; '));
 const gradeEl = (g) => `<span class="grade g-${esc(g || '?')}">${esc(g || '—')}</span>`;
 
-let state = { scan: null, results: [], viewingId: null, live: true, sort: { key: 'grade', asc: false }, config: null, defaults: null };
+let state = { scan: null, results: [], viewingId: null, live: true, sort: { key: 'grade', asc: false }, config: null, defaults: null,
+  open: new Set(), several: [] }; // open: the addresses whose endpoints are listed; several: those on screen that have more than one
 
 // ---------- tabs ----------
 $$('.tabs button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -212,6 +213,133 @@ function sortVal(r, k) {
     default: return 0;
   }
 }
+/** The name cell of an endpoint. `brief` leaves its further names out: the row of its address lists them. */
+function nameCell(r, brief) {
+  const h = hostnameOf(r); const more = brief ? [] : moreNames(r);
+  const found = FOUND[r.found] ? `<div class="muted">${esc(FOUND[r.found])}</div>` : '';
+  if (!h) return found || '<span class="muted">—</span>';
+  const src = r.host === h ? '' : NAME_SOURCE[r.ptrSource] || '';
+  return `<div${src ? ` title="from ${esc(src)}"` : ''}>${esc(h)}</div>${found}${more.slice(0, 2).map((n) => `<div class="muted">${esc(n)}</div>`).join('')}${more.length > 2 ? `<div class="muted">+${more.length - 2} more</div>` : ''}`;
+}
+const expiryCell = (notAfter) => { const days = Math.round((Date.parse(notAfter) - Date.now()) / 864e5); return `<span class="nowrap">${esc(notAfter.slice(0, 10))}</span> <span class="muted">(${days < 0 ? 'expired' : days + 'd'})</span>`; };
+const CERT_KIND = { ok: ['good', '✔'], warn: ['warning', '●'], bad: ['serious', '▲'] };
+const findingBadges = (counts) => ['critical', 'high', 'medium'].filter((s) => counts[s]).map((s) => badge(SEV[s][0], SEV[s][1], `${counts[s]} ${s}`)).join('');
+const byPort = (a, b) => a.port - b.port || (a.transport === 'udp' ? 1 : 0) - (b.transport === 'udp' ? 1 : 0);
+const uniq = (list) => [...new Set(list)];
+
+/** One endpoint's row. kind: 'member' beneath the row of its address; 'single' when it is its address's only one, in a list that has address rows. */
+function endpointRow(r, kind) {
+  const leaf = leafOf(r);
+  const certKind = CERT_KIND[r.certStatus];
+  const counts = {};
+  for (const f of r.findings || []) counts[f.severity] = (counts[f.severity] || 0) + 1;
+  const fb = findingBadges(counts);
+  const wk = weakCount(r);
+  const name = nameCell(r, kind === 'member');
+  return `<tr${kind ? ` class="${kind}"` : ''} data-key="${esc(rowKey(r))}">
+      <td>${kind === 'single' ? `<div class="gname"><span class="expander"></span><div>${name}</div></div>` : name}</td>
+      <td class="mono">${esc(r.ip || '')}</td>
+      <td class="num">${esc(portLabel(r))}</td>
+      <td>${serviceOf(r) === 'unknown' ? '<span class="muted" title="The port is open, but the scanner did not recognise what answers on it">unknown</span>' : esc(r.service)}</td>
+      <td>${r.error && !isEnc(r) ? badge('serious', '▲', 'error', r.error) : r.grade ? gradeEl(r.grade) : '<span class="muted">—</span>'}</td>
+      <td>${isEnc(r) ? (r.protocolList || []).map(protoBadge).join('') : r.error ? '' : r.notProbed ? badge('neutral', '–', 'not probed') : r.http?.redirectsToHttps ? badge('neutral', '→', 'no encryption, redirects to HTTPS') : badge('critical', '✖', 'no encryption')}</td>
+      <td>${(() => { const v = pqOf(r); return v === true ? badge('good', '✔', 'PQ') : v === false ? badge('warning', '●', 'classical') : isPlain(r) ? badge('neutral', '', 'N/A', 'not encrypted: no key exchange to rate') : '<span class="muted" title="key exchange not determined">—</span>'; })()}</td>
+      <td class="num">${isEnc(r) ? (wk ? badge('serious', '▲', String(wk)) : badge('good', '✔', '0')) : ''}</td>
+      <td>${leaf ? `${certKind ? badge(certKind[0], certKind[1], r.certStatus) : ''} ${esc(leaf.subject?.CN || leaf.subject?.text || '')}`
+        : r.ssh ? `<span class="muted">host keys:</span> ${esc((r.ssh.hostKeys || []).map((k) => `${k.keyType} ${k.bits}`).join(', ') || '—')}`
+        : r.ike ? `<span class="muted">vendor:</span> ${esc((r.ike.vendorIds || []).map((v) => v.name || v.hex.slice(0, 12)).join(', ') || '—')}`
+        : r.rdp?.standardSecurity?.serverKey ? `<span class="muted">RDP key:</span> ${esc(`${r.rdp.standardSecurity.serverKey.type} RSA ${r.rdp.standardSecurity.serverKey.bits}`)}`
+        : r.proto ? `<span class="muted">${esc(r.proto.label)}</span>`
+        : r.tls ? '<span class="muted">n/a</span>' : ''}${(r.changes || []).some((c) => c.severity !== 'info') ? ` ${badge('warning', 'Δ', 'changed', r.changes.map((c) => c.title).join('; '))}` : ''}</td>
+      <td>${leaf ? expiryCell(leaf.notAfter) : ''}</td>
+      <td>${fb || (isEnc(r) ? '<span class="muted">—</span>' : esc(r.error || r.note || ''))}</td>
+    </tr>`;
+}
+
+// ---------- results by IP address ----------
+/** An endpoint's address. A name that did not resolve stands for itself. */
+const addrKey = (r) => r.ip || r.host || '';
+const GRADES_WORST_FIRST = ['F', 'C', 'B', 'A-', 'A', 'A+', '?'];
+
+/** The endpoints of each IP address taken together, addresses in the order of `rows`: what the row of an address shows and sorts by. */
+function addresses(rows) {
+  const by = new Map();
+  for (const r of rows) { const k = addrKey(r); if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
+  const totals = new Map(); // endpoints the scan found on an address, also those the filters hide
+  for (const r of state.results) totals.set(addrKey(r), (totals.get(addrKey(r)) || 0) + 1);
+  return [...by].map(([key, list]) => {
+    const names = []; const seen = new Set();
+    const add = (n) => { const k = String(n || '').toLowerCase(); if (k && !seen.has(k)) { seen.add(k); names.push(n); } };
+    // Its ports, names and certificates read the same however the list is sorted: by port, and what it was scanned under first
+    const ports = [...list].sort((a, b) => byPort(a, b) || String(a.host).localeCompare(String(b.host)));
+    const own = [...ports].sort((a, b) => (a.found ? 1 : 0) - (b.found ? 1 : 0));
+    own.forEach((r) => add(hostnameOf(r))); own.forEach((r) => (r.ptr || []).forEach(add));
+    const enc = list.filter(isEnc);
+    const counts = {}; let sev = -1; let findings = 0;
+    for (const r of list) for (const f of r.findings || []) { counts[f.severity] = (counts[f.severity] || 0) + 1; findings++; sev = Math.max(sev, SEV_RANK[f.severity]); }
+    const pq = list.map(pqOf);
+    const leaves = own.map(leafOf).filter(Boolean);
+    return {
+      key, rows: list, total: totals.get(key) || list.length, names, counts, sev, findings,
+      services: uniq(ports.map((r) => `${portLabel(r)}\t${serviceOf(r)}`)).map((x) => x.split('\t')), // [port, service], each once
+      grades: GRADES_WORST_FIRST.map((g) => [g, list.filter((r) => r.grade === g).length]).filter(([, n]) => n), // [grade, endpoints], worst first
+      errors: list.filter((r) => r.error && !isEnc(r)).length,
+      encrypted: enc.length,
+      pqYes: pq.filter((v) => v === true).length, pqNo: pq.filter((v) => v === false).length,
+      weak: enc.reduce((n, r) => n + weakCount(r), 0),
+      certStatus: ['bad', 'warn', 'ok'].find((s) => list.some((r) => leafOf(r) && r.certStatus === s)),
+      certNames: uniq(leaves.map((c) => c.subject?.CN || c.subject?.text || '').filter(Boolean)),
+      expires: leaves.map((c) => c.notAfter).filter(Boolean).sort()[0],
+      changes: uniq(list.flatMap((r) => (r.changes || []).filter((c) => c.severity !== 'info').map((c) => c.title))),
+    };
+  });
+}
+/** What the row of an address sorts by: what it shows in that column, else where the first of its endpoints belongs. */
+function addressSortVal(g, k) {
+  switch (k) {
+    case 'host': return (g.names[0] || '\uffff').toLowerCase();
+    case 'grade': return g.grades.length ? GRADE_ORDER.length - GRADE_ORDER.indexOf(g.grades[0][0]) : -1;
+    case 'pq': return g.pqNo ? 1 : g.pqYes ? 2 : g.rows.every(isPlain) ? 0 : -1;
+    case 'weak': return g.weak;
+    case 'expires': return g.expires || '';
+    case 'issues': return g.sev * 1000 + g.findings;
+    default: return sortVal(g.rows[0], k); // address, port, service, certificate: its endpoints are in the list's order
+  }
+}
+/**
+ * The row of an address with several endpoints: their ports and services, worst grade, certificates and findings together.
+ * The protocols column stays empty: protocols belong to one endpoint, and a mix of them reads like the protocols of one.
+ */
+function addressRow(g, open) {
+  const n = g.rows.length;
+  const moreThan = (list, max) => (list.length > max ? ` <span class="muted nowrap">+${list.length - max} more</span>` : '');
+  const times = (k) => (k > 1 ? ` ×${k}` : '');
+  const more = g.names.slice(1);
+  const pq = g.pqYes && g.pqNo ? badge('warning', '●', `${g.pqYes} of ${g.pqYes + g.pqNo} PQ`, 'endpoints with post-quantum key exchange, of those where it could be determined')
+    : g.pqYes ? badge('good', '✔', 'PQ') : g.pqNo ? badge('warning', '●', 'classical')
+    : g.rows.every(isPlain) ? badge('neutral', '', 'N/A', 'not encrypted: no key exchange to rate') : '<span class="muted" title="key exchange not determined">—</span>';
+  return `<tr class="address${open ? ' open' : ''}" data-address="${esc(g.key)}">
+      <td><div class="gname"><button type="button" class="expander" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} the ${n} endpoints of ${esc(g.names[0] || g.key)}">${open ? '−' : '+'}</button><div>
+        ${g.names.length ? `<div>${esc(g.names[0])}</div>` : ''}${more.slice(0, 2).map((x) => `<div class="muted">${esc(x)}</div>`).join('')}${more.length > 2 ? `<div class="muted">+${more.length - 2} more</div>` : ''}
+        <div class="muted">${n}${g.total > n ? ` of ${g.total}` : ''} endpoints</div></div></div></td>
+      <td class="mono">${esc(g.rows[0].ip || '')}</td>
+      <td colspan="2" class="num">${g.services.slice(0, 8).map(([port, service]) => `<span class="nowrap">${esc(port)} <span class="muted">${esc(service)}</span></span>`).join(', ')}${moreThan(g.services, 8)}</td>
+      <td title="The worst grade of its endpoints. Their grades: ${esc(g.grades.map(([grade, k]) => `${grade}${times(k)}`).join(', ') || 'none')}">${g.grades.length ? gradeEl(g.grades[0][0]) : ''}${g.errors ? ` ${badge('serious', '▲', `error${times(g.errors)}`)}` : ''}${g.grades.length || g.errors ? '' : '<span class="muted">—</span>'}</td>
+      <td></td>
+      <td>${pq}</td>
+      <td class="num">${g.encrypted ? (g.weak ? badge('serious', '▲', String(g.weak), 'added up over its endpoints') : badge('good', '✔', '0')) : ''}</td>
+      <td>${g.certNames.length ? `${g.certStatus ? badge(CERT_KIND[g.certStatus][0], CERT_KIND[g.certStatus][1], g.certStatus) : ''} ${esc(g.certNames[0])}${moreThan(g.certNames, 1)}` : ''}${g.changes.length ? ` ${badge('warning', 'Δ', 'changed', g.changes.join('; '))}` : ''}</td>
+      <td${g.certNames.length > 1 ? ' title="The certificate that expires first"' : ''}>${g.expires ? expiryCell(g.expires) : ''}</td>
+      <td>${findingBadges(g.counts) || '<span class="muted">—</span>'}</td>
+    </tr>`;
+}
+function toggleAddress(key) {
+  const refocus = document.activeElement?.classList.contains('expander');
+  if (!state.open.delete(key)) state.open.add(key);
+  renderTable();
+  if (refocus) $$('#resultsTable tr.address').find((tr) => tr.dataset.address === key)?.querySelector('.expander').focus();
+}
+
 function renderTable() {
   const q = $('#fSearch').value.trim().toLowerCase();
   const fg = $('#fGrade').value; const fp = $('#fProto').value; const fs = $('#fService').value;
@@ -233,52 +361,42 @@ function renderTable() {
     return true;
   });
   const { key, asc } = state.sort;
-  rows.sort((a, b) => { const x = sortVal(a, key); const y = sortVal(b, key); return (x < y ? -1 : x > y ? 1 : 0) * (asc ? 1 : -1); });
+  const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0) * (asc ? 1 : -1);
+  const grouped = $('#fGroup').checked;
+  // Where the sorted column does not tell them apart: addresses in their order, and the endpoints of an address by port
+  if (grouped) rows.sort((a, b) => { const x = sortVal(a, 'ip'); const y = sortVal(b, 'ip'); return (x < y ? -1 : x > y ? 1 : 0) || byPort(a, b); });
+  rows.sort((a, b) => cmp(sortVal(a, key), sortVal(b, key)));
   $$('#resultsTable th').forEach((th) => { th.classList.toggle('sorted', th.dataset.sort === key); th.classList.toggle('asc', th.dataset.sort === key && asc); });
 
-  $('#resultsTable tbody').innerHTML = rows.map((r) => {
-    const leaf = leafOf(r);
-    const days = leaf ? Math.round((Date.parse(leaf.notAfter) - Date.now()) / 864e5) : null;
-    const exp = leaf ? `${esc(leaf.notAfter.slice(0, 10))} <span class="muted">(${days < 0 ? 'expired' : days + 'd'})</span>` : '';
-    const certKind = { ok: ['good', '✔'], warn: ['warning', '●'], bad: ['serious', '▲'] }[r.certStatus];
-    const counts = {};
-    for (const f of r.findings || []) counts[f.severity] = (counts[f.severity] || 0) + 1;
-    const fb = ['critical', 'high', 'medium'].filter((s) => counts[s]).map((s) => badge(SEV[s][0], SEV[s][1], `${counts[s]} ${s}`)).join('');
-    const wk = weakCount(r);
-    return `<tr data-key="${esc(rowKey(r))}">
-      <td>${(() => {
-        const h = hostnameOf(r); const more = moreNames(r);
-        const found = FOUND[r.found] ? `<div class="muted">${esc(FOUND[r.found])}</div>` : '';
-        if (!h) return found || '<span class="muted">—</span>';
-        const src = r.host === h ? '' : NAME_SOURCE[r.ptrSource] || '';
-        return `<div${src ? ` title="from ${esc(src)}"` : ''}>${esc(h)}</div>${found}${more.slice(0, 2).map((n) => `<div class="muted">${esc(n)}</div>`).join('')}${more.length > 2 ? `<div class="muted">+${more.length - 2} more</div>` : ''}`;
-      })()}</td>
-      <td class="mono">${esc(r.ip || '')}</td>
-      <td class="num">${esc(portLabel(r))}</td>
-      <td>${serviceOf(r) === 'unknown' ? '<span class="muted" title="The port is open, but the scanner did not recognise what answers on it">unknown</span>' : esc(r.service)}</td>
-      <td>${r.error && !isEnc(r) ? badge('serious', '▲', 'error', r.error) : r.grade ? gradeEl(r.grade) : '<span class="muted">—</span>'}</td>
-      <td>${isEnc(r) ? (r.protocolList || []).map(protoBadge).join('') : r.error ? '' : r.notProbed ? badge('neutral', '–', 'not probed') : r.http?.redirectsToHttps ? badge('neutral', '→', 'no encryption, redirects to HTTPS') : badge('critical', '✖', 'no encryption')}</td>
-      <td>${(() => { const v = pqOf(r); return v === true ? badge('good', '✔', 'PQ') : v === false ? badge('warning', '●', 'classical') : isPlain(r) ? badge('neutral', '', 'N/A', 'not encrypted: no key exchange to rate') : '<span class="muted" title="key exchange not determined">—</span>'; })()}</td>
-      <td class="num">${isEnc(r) ? (wk ? badge('serious', '▲', String(wk)) : badge('good', '✔', '0')) : ''}</td>
-      <td>${leaf ? `${certKind ? badge(certKind[0], certKind[1], r.certStatus) : ''} ${esc(leaf.subject?.CN || leaf.subject?.text || '')}`
-        : r.ssh ? `<span class="muted">host keys:</span> ${esc((r.ssh.hostKeys || []).map((k) => `${k.keyType} ${k.bits}`).join(', ') || '—')}`
-        : r.ike ? `<span class="muted">vendor:</span> ${esc((r.ike.vendorIds || []).map((v) => v.name || v.hex.slice(0, 12)).join(', ') || '—')}`
-        : r.rdp?.standardSecurity?.serverKey ? `<span class="muted">RDP key:</span> ${esc(`${r.rdp.standardSecurity.serverKey.type} RSA ${r.rdp.standardSecurity.serverKey.bits}`)}`
-        : r.proto ? `<span class="muted">${esc(r.proto.label)}</span>`
-        : r.tls ? '<span class="muted">n/a</span>' : ''}${(r.changes || []).some((c) => c.severity !== 'info') ? ` ${badge('warning', 'Δ', 'changed', r.changes.map((c) => c.title).join('; '))}` : ''}</td>
-      <td>${exp}</td>
-      <td>${fb || (isEnc(r) ? '<span class="muted">—</span>' : esc(r.error || r.note || ''))}</td>
-    </tr>`;
-  }).join('');
+  // One row per IP address. An address with several endpoints lists them beneath it once it is opened
+  const groups = grouped ? addresses(rows).sort((a, b) => cmp(addressSortVal(a, key), addressSortVal(b, key))) : [];
+  const several = groups.filter((g) => g.rows.length > 1);
+  $('#resultsTable tbody').innerHTML = grouped
+    ? groups.map((g) => (g.rows.length === 1 ? endpointRow(g.rows[0], several.length ? 'single' : '')
+      : addressRow(g, state.open.has(g.key)) + (state.open.has(g.key) ? g.rows.map((r) => endpointRow(r, 'member')).join('') : ''))).join('')
+    : rows.map((r) => endpointRow(r)).join('');
+  state.several = several.map((g) => g.key);
+  const allOpen = several.length > 0 && several.every((g) => state.open.has(g.key));
+  const all = $('#expandAll');
+  all.hidden = !several.length; all.textContent = allOpen ? '−' : '+'; all.setAttribute('aria-expanded', allOpen);
+  all.title = `${allOpen ? 'Hide' : 'Show'} the endpoints of every address`; all.setAttribute('aria-label', all.title);
   $('#emptyMsg').hidden = state.results.length > 0;
-  $$('#resultsTable tbody tr').forEach((tr) => tr.addEventListener('click', () => openDetail(tr.dataset.key)));
+  $$('#resultsTable tbody tr').forEach((tr) => tr.addEventListener('click', () => (tr.dataset.address === undefined ? openDetail(tr.dataset.key) : toggleAddress(tr.dataset.address))));
 }
+$('#expandAll').addEventListener('click', (e) => {
+  e.stopPropagation(); // not a click on the column heading: the list keeps its order
+  const allOpen = state.several.every((k) => state.open.has(k));
+  for (const k of state.several) { if (allOpen) state.open.delete(k); else state.open.add(k); }
+  renderTable();
+  $('#expandAll').focus();
+});
 $$('#resultsTable th[data-sort]').forEach((th) => th.addEventListener('click', () => {
   const k = th.dataset.sort;
   state.sort = { key: k, asc: state.sort.key === k ? !state.sort.asc : k === 'host' || k === 'port' };
   renderTable();
 }));
 ['#fSearch', '#fGrade', '#fProto', '#fService', '#fIssues', '#fNonTls', '#fNoPq'].forEach((s) => $(s).addEventListener('input', () => { renderTable(); updateExportLinks(); }));
+$('#fGroup').addEventListener('input', renderTable);
 /** Give a filter list its options, [[value, label]], after `first`, the choice that does not filter. */
 function fillSelect(sel, first, options) {
   const key = options.map((o) => o.join('\t')).join('\n');
